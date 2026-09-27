@@ -68,6 +68,17 @@ static int iblock(struct inodesc *, long, u_int64_t);
 static void swap_dinode1(union dinode *, int);
 static void swap_dinode2(union dinode *, int);
 #endif
+static void inoblk_ckhash_read(const void *, size_t, uint8_t *);
+static void inoblk_ckhash_write(void *, size_t, const uint8_t *);
+
+/*
+ * The inodes of the current inode block, pbp, that ginode() has handed
+ * out since the block was read, and those of them whose check-hash was
+ * wrong then.
+ */
+#define	PBPINOS	(MAXBSIZE / DINODE2_SIZE)
+static uint8_t pbpseen[howmany(PBPINOS, NBBY)];
+static uint8_t pbpckbad[howmany(PBPINOS, NBBY)];
 
 int
 ckinode(union dinode *dp, struct inodesc *idesc)
@@ -335,10 +346,25 @@ ginode(ino_t inumber)
 			pbp->b_flags &= ~B_INUSE;
 		pbp = getdatablk(iblk, sblock->fs_bsize);
 		startinum = (inumber / FFS_INOPB(sblock)) * FFS_INOPB(sblock);
+		memset(pbpseen, 0, sizeof(pbpseen));
+		memset(pbpckbad, 0, sizeof(pbpckbad));
 	}
 	if (is_ufs2) {
+		struct ufs2_dinode *dp2;
+		size_t i;
+
 		blkoff = (inumber % FFS_INOPB(sblock)) * DINODE2_SIZE;
-		return ((union dinode *)((caddr_t)pbp->b_un.b_buf + blkoff));
+		dp2 = (struct ufs2_dinode *)((caddr_t)pbp->b_un.b_buf + blkoff);
+		/* Before the caller changes it; see inodirty(). */
+		i = inumber % FFS_INOPB(sblock);
+		if ((sblock->fs_metackhash & CK_INODE) != 0 &&
+		    !isset(pbpseen, i)) {
+			setbit(pbpseen, i);
+			if (dp2->di_mode != 0 &&
+			    iswap32(dp2->di_ckhash) != ffs_dinode_ckhash(dp2))
+				setbit(pbpckbad, i);
+		}
+		return ((union dinode *)dp2);
 	}
 	blkoff = (inumber % FFS_INOPB(sblock)) * DINODE1_SIZE;
 	return ((union dinode *)((caddr_t)pbp->b_un.b_buf + blkoff));
@@ -422,10 +448,17 @@ getnextinode(ino_t inumber)
 		}
 		(void)bread(fsreadfd, (caddr_t)inodebuf, dblk, size);
 		if (doswap) {
+			uint8_t ckbad[howmany(PBPINOS, NBBY)];
+
+			memset(ckbad, 0, sizeof(ckbad));
+			inoblk_ckhash_read(inodebuf,
+			    (size_t)(lastinum - inumber), ckbad);
 			if (is_ufs2)
 				swap_dinode2(inodebuf, lastinum - inumber);
 			else
 				swap_dinode1(inodebuf, lastinum - inumber);
+			inoblk_ckhash_write(inodebuf,
+			    (size_t)(lastinum - inumber), ckbad);
 			bwrite(fswritefd, (char *)inodebuf, dblk, size);
 		}
 		dp = (union dinode *)inodebuf;
@@ -636,11 +669,89 @@ ckextattr(union dinode *dp, struct inodesc *idesc)
 	}
 }
 
+/*
+ * -B rewrites every inode.  Note in bad which of the n UFS2 inodes at
+ * buf, as read and still in the byte order being converted from, have a
+ * wrong check-hash.
+ */
+static void
+inoblk_ckhash_read(const void *buf, size_t n, uint8_t *bad)
+{
+	const struct ufs2_dinode *dp = buf;
+	uint32_t ckhash;
+	size_t i;
+
+	if (!is_ufs2 || (sblock->fs_metackhash & CK_INODE) == 0)
+		return;
+	for (i = 0; i < n && i < PBPINOS; i++, dp++) {
+		if (dp->di_mode == 0)
+			continue;
+		ckhash = dp->di_ckhash;
+		if (needswap != doswap)
+			ckhash = bswap32(ckhash);
+		if (ckhash != ffs_dinode_ckhash(dp))
+			setbit(bad, i);
+	}
+}
+
+/*
+ * Give the n converted inodes at buf their check-hashes.  Those noted
+ * in bad get a wrong one again, for pass 1 to find and ask about.
+ */
+static void
+inoblk_ckhash_write(void *buf, size_t n, const uint8_t *bad)
+{
+	struct ufs2_dinode *dp = buf;
+	uint32_t ckhash;
+	size_t i;
+
+	if (!is_ufs2 || (sblock->fs_metackhash & CK_INODE) == 0)
+		return;
+	for (i = 0; i < n; i++, dp++) {
+		if (dp->di_mode == 0)
+			continue;
+		ckhash = ffs_dinode_ckhash(dp);
+		if (i < PBPINOS && isset(bad, i))
+			ckhash = ~ckhash;
+		dp->di_ckhash = iswap32(ckhash);
+	}
+}
+
+/*
+ * The current inode block, pbp, has been changed.  Give the inodes that
+ * ginode() handed out their check-hashes again, except those that had a
+ * wrong one: that is for inockhash() to correct, when the operator says
+ * so, and not for a change to the inode or to one of its neighbours.
+ */
 void
 inodirty(void)
 {
+	struct ufs2_dinode *dp;
+	size_t i;
 
+	if (is_ufs2 && (sblock->fs_metackhash & CK_INODE) != 0) {
+		dp = (struct ufs2_dinode *)pbp->b_un.b_buf;
+		for (i = 0; i < (size_t)FFS_INOPB(sblock); i++, dp++) {
+			if (!isset(pbpseen, i))
+				continue;
+			if (dp->di_mode == 0)
+				clrbit(pbpckbad, i);	/* it has none */
+			else if (!isset(pbpckbad, i))
+				dp->di_ckhash =
+				    iswap32(ffs_dinode_ckhash(dp));
+		}
+	}
 	dirty(pbp);
+}
+
+/* Correct the check-hash of inode inumber. */
+void
+inockhash(ino_t inumber)
+{
+
+	(void)ginode(inumber);
+	clrbit(pbpckbad, inumber % FFS_INOPB(sblock));
+	inodirty();
 }
 
 void

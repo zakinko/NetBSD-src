@@ -59,7 +59,8 @@ void print_bmap(u_char *,u_int32_t);
 void
 pass5(void)
 {
-	int blk, frags, basesize, sumsize, mapsize, cssize;
+	int blk, frags, basesize, sumsize, mapsize, cssize, ckhashbad;
+	uint32_t ckhash, convckhash;
 	uint32_t inomapsize, blkmapsize;
 	uint32_t c;
 	struct fs *fs = sblock;
@@ -215,13 +216,23 @@ pass5(void)
 			    c, fs->fs_ncg);
 #endif /* PROGRESS */
 		getblk(&cgblk, cgtod(fs, c), fs->fs_cgsize);
+		/* As read, before anything below rewrites the buffer. */
+		ckhash = cgblk.b_un.b_cg->cg_ckhash;
+		if (needswap != doswap)	/* still as -B found it */
+			ckhash = bswap32(ckhash);
+		ckhashbad = (fs->fs_metackhash & CK_CYLGRP) != 0 &&
+		    ckhash !=
+		    ffs_cg_ckhash(cgblk.b_un.b_cg, (size_t)fs->fs_cgsize);
 		memcpy(cg, cgblk.b_un.b_cg, fs->fs_cgsize);
 		if((doswap && !needswap) || (!doswap && needswap))
 			ffs_cg_swap(cgblk.b_un.b_cg, cg, sblock);
 		if (!doinglevel1 && !cg_chkmagic(cg, 0))
 			pfatal("CG %d: PASS5: BAD MAGIC NUMBER\n", c);
-		if(doswap)
+		convckhash = 0;
+		if(doswap) {
 			cgdirty();
+			convckhash = cgblk.b_un.b_cg->cg_ckhash;
+		}
 		/*
 		 * While we have the disk head where we want it,
 		 * write back the superblock to the spare at this
@@ -272,6 +283,7 @@ pass5(void)
 			newcg->cg_time = cg->cg_time;
 		newcg->cg_old_time = cg->cg_old_time;
 		newcg->cg_cgx = c;
+		newcg->cg_ckhash = cg->cg_ckhash;	/* checked apart */
 		newcg->cg_ndblk = dmax - dbase;
 		if (!is_ufs2) {
 			if (c == fs->fs_ncg - 1) {
@@ -479,6 +491,25 @@ pass5(void)
 			    (size_t)mapsize);
                         cgdirty();
                 }
+		/*
+		 * A rewritten cylinder group has already got a new one.
+		 * One that -B has only converted still has the check-hash
+		 * the conversion gave it; that says nothing about what
+		 * was read, so ask, and keep it wrong on a no.
+		 */
+		if (ckhashbad && (!cgblk.b_dirty || (doswap &&
+		    cgblk.b_un.b_cg->cg_ckhash == convckhash))) {
+			pwarn("CG %d: BAD CHECK HASH", c);
+			if (preen)
+				printf(" (CORRECTED)\n");
+			if (preen || reply("CORRECT"))
+				cgdirty();
+			else {
+				if (doswap)
+					cgblk.b_un.b_cg->cg_ckhash = ~convckhash;
+				markclean = 0;
+			}
+		}
 	}
 	if (memcmp(&cstotal, &fs->fs_cstotal, cssize) != 0) {
 		if (debug) {

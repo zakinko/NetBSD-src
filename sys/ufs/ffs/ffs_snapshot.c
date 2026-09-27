@@ -848,12 +848,18 @@ snapshot_writefs(struct mount *mp, struct vnode *vp, void *sbbuf)
 	blkno = ffs_fragstoblks(fs, fs->fs_csaddr);
 	len = howmany(fs->fs_cssize, fs->fs_bsize);
 	space = copyfs->fs_csp;
+	/* The in-core superblock has FS_METACKHASH clear, see ffs_sbupdate(). */
+	if (copyfs->fs_metackhash != 0)
+		copyfs->fs_flags |= FS_METACKHASH;
 #ifdef FFS_EI
 	if (UFS_FSNEEDSWAP(fs)) {
 		ffs_sb_swap(copyfs, copyfs);
 		ffs_csum_swap(space, space, fs->fs_cssize);
 	}
 #endif
+	if ((fs->fs_metackhash & CK_SUPERBLOCK) != 0)
+		copyfs->fs_ckhash = ufs_rw32(ffs_sb_ckhash(copyfs,
+		    (size_t)fs->fs_sbsize), UFS_FSNEEDSWAP(fs));
 	error = UFS_WAPBL_BEGIN(mp);
 	if (error)
 		return error;
@@ -963,8 +969,7 @@ cgaccount1(int cg, struct vnode *vp, void *data, int passno)
 	ip = VTOI(vp);
 	fs = ip->i_fs;
 	ns = UFS_FSNEEDSWAP(fs);
-	error = bread(ip->i_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
-		(int)fs->fs_cgsize, 0, &bp);
+	error = ffs_cgread(fs, ip->i_devvp, (u_int)cg, 0, &bp);
 	if (error) {
 		return (error);
 	}
@@ -1102,6 +1107,7 @@ expunge(struct vnode *snapvp, struct inode *cancelip, struct fs *fs,
 		dip2->di_size = 0;
 		dip2->di_blocks = 0;
 		memset(&dip2->di_db[0], 0, (UFS_NDADDR + UFS_NIADDR) * sizeof(int64_t));
+		ffs_dinode_setckhash(fs, dip2);
 	}
 	bdwrite(bp);
 	UFS_WAPBL_END(mp);

@@ -93,6 +93,7 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_vfsops.c,v 1.385 2026/07/22 14:44:49 hannken Exp
 #include <sys/kauth.h>
 #include <sys/wapbl.h>
 #include <sys/module.h>
+#include <sys/cprng.h>
 
 #include <miscfs/genfs/genfs.h>
 #include <miscfs/specfs/specdev.h>
@@ -118,7 +119,8 @@ static int ffs_vfs_fsync(vnode_t *, int);
 static int ffs_superblock_validate(struct fs *);
 static int ffs_is_appleufs(struct vnode *, struct fs *);
 
-static int ffs_init_vnode(struct ufsmount *, struct vnode *, ino_t);
+static bool ffs_inode_ckhash_bad(struct ufsmount *, struct buf *, ino_t);
+static int ffs_init_vnode(struct ufsmount *, struct vnode *, ino_t, bool);
 static void ffs_deinit_vnode(struct ufsmount *, struct vnode *);
 
 static kauth_listener_t ffs_snapshot_listener;
@@ -223,8 +225,7 @@ ffs_checkrange(struct mount *mp, ino_t ino)
 	int cg = ino_to_cg(fs, ino);
 	struct ufsmount *ump = VFSTOUFS(mp);
 
-	int error = bread(ump->um_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
-	    (int)fs->fs_cgsize, B_MODIFY, &bp);
+	int error = ffs_cgread(fs, ump->um_devvp, (u_int)cg, B_MODIFY, &bp);
 	if (error) {
 		DPRINTF("error %d reading cg %d ino %" PRIu64 "\n",
 		    error, cg, ino);
@@ -367,6 +368,7 @@ pool_cache_t ffs_dinode2_cache;
 
 static void ffs_oldfscompat_read(struct fs *, struct ufsmount *, daddr_t);
 static void ffs_oldfscompat_write(struct fs *, struct ufsmount *);
+static void ffs_ckhash_mount(struct fs *);
 
 /*
  * Called by main() when ffs is going to be mounted as root.
@@ -839,6 +841,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	struct ufsmount *ump;
 	daddr_t sblockloc;
 	struct vnode_iterator *marker;
+	bool sbckbad;
 
 	if ((mp->mnt_flag & MNT_RDONLY) == 0)
 		return (EINVAL);
@@ -877,6 +880,11 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 #endif
 		newfs->fs_flags &= ~FS_SWAPPED;
 
+	/* As in ffs_mountfs(), over the bytes as they were read. */
+	sbckbad = ffs_ckhash_present(newfs) &&
+	    (newfs->fs_metackhash & CK_SUPERBLOCK) != 0 &&
+	    ffs_sb_ckhash(bp->b_data, (size_t)fs_sbsize) != newfs->fs_ckhash;
+
 	brelse(bp, 0);
 
 	/* Allow converting from UFS2 to UFS2EA but not vice versa. */
@@ -908,6 +916,18 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	    (newfs->fs_ncg != fs->fs_ncg)) {
 		kmem_free(newfs, fs_sbsize);
 		return (EINVAL);
+	}
+
+	/* Refuse what ffs_mountfs() would refuse. */
+	if (sbckbad) {
+		uprintf("%s: superblock check-hash failed%s\n",
+		    mp->mnt_stat.f_mntonname,
+		    (mp->mnt_flag & (MNT_FORCE | MNT_ROOTFS)) ? "" :
+		    ", not reloading");
+		if ((mp->mnt_flag & (MNT_FORCE | MNT_ROOTFS)) == 0) {
+			kmem_free(newfs, fs_sbsize);
+			return (EIO);
+		}
 	}
 
 	/* Store off old fs_sblockloc for fs_oldfscompat_read. */
@@ -952,6 +972,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 			mp->mnt_iflag &= ~IMNT_DTYPE;
 	}
 	ffs_oldfscompat_read(fs, ump, sblockloc);
+	ffs_ckhash_mount(fs);
 
 	mutex_enter(&ump->um_lock);
 	ump->um_maxfilesize = fs->fs_maxfilesize;
@@ -1029,6 +1050,12 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 			      (int)fs->fs_bsize, 0, &bp);
 		if (error) {
 			vput(vp);
+			break;
+		}
+		if (ffs_inode_ckhash_bad(ump, bp, ip->i_number)) {
+			brelse(bp, 0);
+			vput(vp);
+			error = EIO;
 			break;
 		}
 		ffs_load_inode(bp, ip, fs, ip->i_number);
@@ -1195,6 +1222,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 #ifdef FFS_EI
 	int needswap = 0;		/* keep gcc happy */
 #endif
+	bool sbckbad = false;
 	int32_t *lp;
 	kauth_cred_t cred;
 	u_int32_t allocsbsize, fs_sbsize = 0;
@@ -1338,11 +1366,46 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 			continue;
 		}
 
+		/*
+		 * Check the check-hash against the bytes as they were read,
+		 * with the UFS2ea magic that we replaced above put back.
+		 */
+		sbckbad = false;
+		if (ffs_ckhash_present(fs) &&
+		    (fs->fs_metackhash & CK_SUPERBLOCK) != 0) {
+			struct fs *rfs = (struct fs *)bp->b_data;
+			const int32_t magic = rfs->fs_magic;
+
+			if (ump->um_flags & UFS_EA)
+				rfs->fs_magic = UFS_FSNEEDSWAP(fs) ?
+				    FS_UFS2EA_MAGIC_SWAPPED : FS_UFS2EA_MAGIC;
+			sbckbad = ffs_sb_ckhash(rfs, fs_sbsize) !=
+			    fs->fs_ckhash;
+			rfs->fs_magic = magic;
+		}
+
 		/* Ok seems to be a good superblock */
 		break;
 	}
 
 	ump->um_fs = fs;
+
+	/*
+	 * A superblock with a bad check-hash is not to be trusted: mount
+	 * it only when forced, or as the root so that fsck_ffs, which
+	 * corrects the check-hash, can run.
+	 */
+	if (sbckbad) {
+		uprintf("%s: superblock check-hash failed%s\n",
+		    mp->mnt_stat.f_mntonname,
+		    (mp->mnt_flag & (MNT_FORCE | MNT_ROOTFS)) ? "" :
+		    ", not mounting");
+		if ((mp->mnt_flag & (MNT_FORCE | MNT_ROOTFS)) == 0) {
+			error = EIO;
+			DPRINTF("superblock check-hash %d", error);
+			goto out;
+		}
+	}
 
 #ifdef WAPBL
 	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL)) {
@@ -1388,6 +1451,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 #endif /* !WAPBL */
 
 	ffs_oldfscompat_read(fs, ump, sblockloc);
+	ffs_ckhash_mount(fs);
 	ump->um_maxfilesize = fs->fs_maxfilesize;
 
 	if (fs->fs_flags & ~(FS_KNOWN_FLAGS | FS_INTERNAL)) {
@@ -1413,6 +1477,35 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 	else
 		brelse(bp, 0);
 	bp = NULL;
+
+	/*
+	 * A file system whose root directory cannot be loaded cannot be
+	 * named, not even to unmount it.  Do not mount one whose root
+	 * inode has a bad check-hash, forced or not; fsck_ffs corrects it.
+	 */
+	if (fstype == UFS2 && (fs->fs_metackhash & CK_INODE) != 0) {
+		bool rootbad;
+
+		error = bread(devvp,
+		    FFS_FSBTODB(fs, ino_to_fsba(fs, UFS_ROOTINO)),
+		    (int)fs->fs_bsize, 0, &bp);
+		if (error) {
+			DPRINTF("root inode %d", error);
+			goto out;
+		}
+		rootbad = !ffs_dinode_ckhash_ok(fs,
+		    (struct ufs2_dinode *)bp->b_data +
+		    ino_to_fsbo(fs, UFS_ROOTINO));
+		brelse(bp, 0);
+		bp = NULL;
+		if (rootbad) {
+			uprintf("%s: root inode check-hash failed, "
+			    "not mounting\n", mp->mnt_stat.f_mntonname);
+			error = EIO;
+			DPRINTF("root inode check-hash %d", error);
+			goto out;
+		}
+	}
 
 	if (ffs_is_appleufs(devvp, fs)) {
 #ifdef APPLE_UFS
@@ -1662,6 +1755,28 @@ out:
 		mp->mnt_data = NULL;
 	}
 	return (error);
+}
+
+/*
+ * Set up the in-core superblock for metadata check-hashes.  If the file
+ * system has them, clear FS_METACKHASH, which is also FS_DOQUOTA2, so
+ * that nothing takes it for quota2, and keep in fs_metackhash those we
+ * maintain; ffs_sbupdate() puts the bit back.  Otherwise fs_metackhash
+ * is zero and nothing is hashed.
+ *
+ * A snapshot copies the in-core superblock and puts the bit back the
+ * same way when it writes the copy, see snapshot_writefs(), so the file
+ * system seen through a snapshot has check-hashes too.
+ */
+static void
+ffs_ckhash_mount(struct fs *fs)
+{
+
+	if (ffs_ckhash_present(fs)) {
+		fs->fs_flags &= ~FS_METACKHASH;
+		fs->fs_metackhash &= CK_SUPPORTED;
+	} else
+		fs->fs_metackhash = 0;
 }
 
 /*
@@ -2108,15 +2223,37 @@ ffs_sync(struct mount *mp, int waitfor, kauth_cred_t cred)
 }
 
 /*
- * Load inode from disk and initialize vnode.
+ * Whether inode ino, in the inode block bp as read, fails its
+ * check-hash.  Say so, but not for every inode of a bad block.
+ */
+static bool
+ffs_inode_ckhash_bad(struct ufsmount *ump, struct buf *bp, ino_t ino)
+{
+	static struct timeval lasttime;
+	static const struct timeval interval = { 1, 0 };
+	struct fs *fs = ump->um_fs;
+
+	if (ump->um_fstype != UFS2 || ffs_dinode_ckhash_ok(fs,
+	    (struct ufs2_dinode *)bp->b_data + ino_to_fsbo(fs, ino)))
+		return false;
+	if (ratecheck(&lasttime, &interval))
+		printf("%s: inode %" PRIu64 ": bad check-hash\n",
+		    fs->fs_fsmnt, ino);
+	return true;
+}
+
+/*
+ * Load inode from disk and initialize vnode.  With isnew the inode has
+ * just been allocated.
  */
 static int
-ffs_init_vnode(struct ufsmount *ump, struct vnode *vp, ino_t ino)
+ffs_init_vnode(struct ufsmount *ump, struct vnode *vp, ino_t ino, bool isnew)
 {
 	struct fs *fs;
 	struct inode *ip;
 	struct buf *bp;
 	int error;
+	bool ckbad;
 
 	fs = ump->um_fs;
 
@@ -2125,6 +2262,11 @@ ffs_init_vnode(struct ufsmount *ump, struct vnode *vp, ino_t ino)
 		      (int)fs->fs_bsize, 0, &bp);
 	if (error)
 		return error;
+	ckbad = ffs_inode_ckhash_bad(ump, bp, ino);
+	if (ckbad && !isnew) {
+		brelse(bp, 0);
+		return EIO;
+	}
 
 	/* Allocate and initialize inode. */
 	ip = pool_cache_get(ffs_inode_cache, PR_WAITOK);
@@ -2139,7 +2281,20 @@ ffs_init_vnode(struct ufsmount *ump, struct vnode *vp, ino_t ino)
 	else
 		ip->i_din.ffs2_din = pool_cache_get(ffs_dinode2_cache,
 		    PR_WAITOK);
-	ffs_load_inode(bp, ip, fs, ino);
+	if (ckbad) {
+		/*
+		 * The inode map says the inode is free and what is left
+		 * in it cannot be believed.  Failing here would fail
+		 * every allocation that picks it, and taking it as it is
+		 * would be a dup alloc, so start from an empty inode;
+		 * FreeBSD does not read a new inode at all.  Only UFS2
+		 * has check-hashes.
+		 */
+		memset(ip->i_din.ffs2_din, 0, sizeof(*ip->i_din.ffs2_din));
+		ip->i_gen = (cprng_fast32() & INT32_MAX) / 2;
+		ip->i_ffs2_gen = ip->i_gen;
+	} else
+		ffs_load_inode(bp, ip, fs, ino);
 	brelse(bp, 0);
 	ip->i_vnode = vp;
 #if defined(QUOTA) || defined(QUOTA2)
@@ -2194,7 +2349,7 @@ ffs_loadvnode(struct mount *mp, struct vnode *vp,
 	ump = VFSTOUFS(mp);
 	fs = ump->um_fs;
 
-	error = ffs_init_vnode(ump, vp, ino);
+	error = ffs_init_vnode(ump, vp, ino, false);
 	if (error)
 		return error;
 
@@ -2257,7 +2412,7 @@ ffs_newvnode(struct mount *mp, struct vnode *dvp, struct vnode *vp,
 		return error;
 
 	/* Attach inode to vnode. */
-	error = ffs_init_vnode(ump, vp, ino);
+	error = ffs_init_vnode(ump, vp, ino, true);
 	if (error) {
 		if (UFS_WAPBL_BEGIN(mp) == 0) {
 			ffs_vfree(dvp, ino, mode);
@@ -2412,6 +2567,7 @@ ffs_init(void)
 	    "ffsdino1", NULL, IPL_NONE, NULL, NULL, NULL);
 	ffs_dinode2_cache = pool_cache_init(sizeof(struct ufs2_dinode), 0, 0, 0,
 	    "ffsdino2", NULL, IPL_NONE, NULL, NULL, NULL);
+	ffs_ckhash_init();
 	ufs_init();
 }
 
@@ -2457,6 +2613,8 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	bfs = (struct fs *)bp->b_data;
 
 	bfs->fs_flags &= ~FS_INTERNAL;
+	if (bfs->fs_metackhash != 0)
+		bfs->fs_flags |= FS_METACKHASH;
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);
 	if (mp->um_flags & UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);
@@ -2466,6 +2624,9 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	if (mp->um_flags & UFS_NEEDSWAP)
 		ffs_sb_swap(bfs, bfs);
 #endif
+	if ((fs->fs_metackhash & CK_SUPERBLOCK) != 0)
+		bfs->fs_ckhash = ufs_rw32(ffs_sb_ckhash(bfs,
+		    (size_t)fs->fs_sbsize), UFS_MPNEEDSWAP(mp));
 
 	if (waitfor == MNT_WAIT)
 		error = bwrite(bp);

@@ -982,6 +982,8 @@ cgaccount1(int cg, struct vnode *vp, void *data, int passno)
 
 	memcpy(data, bp->b_data, fs->fs_cgsize);
 	brelse(bp, 0);
+	/* A dirty one has a stale check-hash until it is written. */
+	ffs_cg_setckhash(fs, (struct cg *)data);
 	if (fs->fs_cgsize < fs->fs_bsize)
 		memset((char *)data + fs->fs_cgsize, 0,
 		    fs->fs_bsize - fs->fs_cgsize);

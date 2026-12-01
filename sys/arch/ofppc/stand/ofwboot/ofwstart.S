@@ -114,6 +114,16 @@ _start:
 	isync
 	lis	%r1,stack+0x20000@ha
 	addi	%r1,%r1,stack+0x20000@l
+#ifdef _LP64
+	/*
+	 * startup() saves the LR at 16(r1) and may use the parameter save
+	 * area above it, so leave it a minimal ELF V1 frame, aligned to 16:
+	 * a 48-byte header and 8 doublewords of parameter save area
+	 * (64-bit PowerPC ELF ABI Supplement 1.9, 3.2.2).
+	 */
+	clrrdi	%r1,%r1,4
+	addi	%r1,%r1,-112
+#endif
 
 	mfmsr	%r8
 	li	%r0,0

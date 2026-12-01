@@ -461,7 +461,8 @@ OF_alloc_mem(u_int size)
 #ifdef OFW_DEBUG
 	printf("alloc-mem %x -> ", size);
 #endif
-	if (openfirmware(&args) == -1) {
+	/* IEEE 1275, 6.3.2.4: baseaddr is -1 if the operation fails */
+	if (openfirmware(&args) == -1 || args.baseaddr == (cell_t)-1) {
 #ifdef OFW_DEBUG
 		printf("lose\n");
 #endif
@@ -498,7 +499,8 @@ OF_claim(void *virt, u_int size, u_int align)
 	args.virt = OFW_CELL(virt);
 	args.size = size;
 	args.align = align;
-	if (openfirmware(&args) == -1) {
+	/* IEEE 1275, 6.3.2.4: baseaddr is -1 if the operation fails */
+	if (openfirmware(&args) == -1 || args.baseaddr == (cell_t)-1) {
 #ifdef OFW_DEBUG
 		printf("lose\n");
 #endif

@@ -215,10 +215,12 @@ static uint8_t ofw_cas_vec[] __aligned(8) = {
 	 */
 	2, 0x00, 0x7f, 0xc0,
 
-	/* 2 to 4: Ignore */
+	/* 2 and 3: Ignore */
 	0, 0x80,
 	0, 0x80,
-	0, 0x80,
+
+	/* 4: has no Ignore bit; nothing the kernel supports is in it */
+	0, 0x00,
 
 	/* 5: 24 bytes */
 	23,
@@ -244,7 +246,7 @@ ofw_cas(int chosen)
 	/*
 	 * Asking for a value the platform does not offer in bytes 23 or
 	 * 24 ends the boot (note 8).  "ibm,arch-vec-5-platform-support"
-	 * is a list of byte number, value pairs (B.6.3.1); 0b01 in bits
+	 * is a list of byte number, value pairs (B.6.11); 0b01 in bits
 	 * 0-1 means only the other model.
 	 */
 	len = OF_getprop(chosen, "ibm,arch-vec-5-platform-support", sup,

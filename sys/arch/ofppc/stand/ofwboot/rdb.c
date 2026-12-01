@@ -40,7 +40,7 @@
 static u_long
 rdbchksum(void *bdata)
 {
-	u_long *blp, cnt, val;
+	uint32_t *blp, cnt, val;	/* the RDB is made of 32-bit words */
 
 	blp = bdata;
 	cnt = blp[1];

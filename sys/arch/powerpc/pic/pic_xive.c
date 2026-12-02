@@ -277,6 +277,8 @@ xive_slot(uint32_t lisn)
 	return -1;
 }
 
+static void xive_reenable_irq(struct pic_ops *, int, int);
+
 static void
 xive_enable_irq(struct pic_ops *pic, int irq, int type)
 {
@@ -288,8 +290,13 @@ xive_enable_irq(struct pic_ops *pic, int irq, int type)
 		printf("xive: cannot route interrupt %#x\n", s->lisn);
 		return;
 	}
-	/* [X] PQ 00 lets the source notify */
-	xive_esb_load(s, ESB_SET_PQ_00);
+	/*
+	 * intr_calculatemasks() turns every source off and the ones in
+	 * use back on each time a handler is established, so this is as
+	 * much a re-enable as xive_reenable_irq() is, and an event that
+	 * came in between is as lost without the same care.
+	 */
+	xive_reenable_irq(pic, irq, type);
 }
 
 /*
@@ -320,8 +327,12 @@ static void
 xive_disable_irq(struct pic_ops *pic, int irq)
 {
 
-	/* [X] PQ 01 is "off": events are kept in Q and not sent */
-	if (irq != XIVE_SLOT_IPI)
+	/*
+	 * [X] PQ 01 is "off": events are kept in Q and not sent.
+	 * intr_calculatemasks() asks for every slot, and one that was
+	 * never set up has no ESB to load from.
+	 */
+	if (irq != XIVE_SLOT_IPI && xive_src[irq].ready)
 		xive_esb_load(&xive_src[irq], ESB_SET_PQ_01);
 }
 

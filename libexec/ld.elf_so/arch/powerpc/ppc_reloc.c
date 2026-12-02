@@ -208,6 +208,7 @@ _rtld_relocate_nonplt_objects(Obj_Entry *obj)
 		switch (ELF_R_TYPE(rela->r_info)) {
 #ifdef _LP64
 		case R_TYPE(ADDR64):	/* <address> S + A */
+		case R_TYPE(UADDR64):	/* <address> S + A */
 #else
 		case R_TYPE(ADDR32):	/* <address> S + A */
 		case R_TYPE(UADDR32):	/* <address> S + A */
@@ -237,6 +238,17 @@ _rtld_relocate_nonplt_objects(Obj_Entry *obj)
 #endif
 		case R_TYPE(NONE):
 			break;
+
+#ifdef _LP64
+		case R_TYPE(UADDR64):	/* <address> S + A, not aligned */
+			tmp = (Elf_Addr)(defobj->relocbase + def->st_value +
+			    rela->r_addend);
+			memcpy(where, &tmp, sizeof(tmp));
+			rdbg(("32/64 %s in %s --> %p in %s",
+			    obj->strtab + obj->symtab[symnum].st_name,
+			    obj->path, (void *)tmp, defobj->path));
+			break;
+#endif
 
 #ifdef _LP64
 		case R_TYPE(ADDR64):	/* <address> S + A */

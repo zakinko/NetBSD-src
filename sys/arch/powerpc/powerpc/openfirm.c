@@ -304,7 +304,8 @@ OF_getprop(int handle, const char *prop, void *buf, int buflen)
 int
 OF_setprop(int handle, const char *prop, const void *buf, int buflen)
 {
-	struct {
+	/* static, like the rest: the firmware is handed its address */
+	static struct {
 		cell_t	name;
 		cell_t	nargs;
 		cell_t	nreturns;

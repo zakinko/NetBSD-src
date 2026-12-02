@@ -98,8 +98,18 @@ sendsig_siginfo(const ksiginfo_t *ksi, const sigset_t *mask)
 	/* Find top of stack.  */
 	sp = (onstack ? (vaddr_t)ss->ss_sp + ss->ss_size : tf->tf_fixreg[1]);
 
+#ifdef _LP64
+	/*
+	 * A function may keep data in the 288 bytes below its stack
+	 * pointer without moving it (the red zone that trap_subr.S steps
+	 * over for the kernel's own stack).  Leave them alone.
+	 */
+	if (!onstack)
+		sp -= 288;
+#endif
+
 	/* Ensure it is aligned. */
-	sp &= ~(CALLFRAMELEN-1);
+	sp &= ~(vaddr_t)STACK_ALIGNBYTES;
 
 	/* Allocate space for the ucontext.  */
 	sp -= sizeof(ucontext_t);
@@ -109,21 +119,30 @@ sendsig_siginfo(const ksiginfo_t *ksi, const sigset_t *mask)
 
 #if 0	/* Not needed; see CTASSERTs above. */
 	/* Align it again. */
-	sp &= ~(CALLFRAMELEN-1);
+	sp &= ~(vaddr_t)STACK_ALIGNBYTES;
 #endif
 
 	sip = sp;
 	ucp = sp + sizeof(siginfo_t);
 
-	KASSERT((sip & (CALLFRAMELEN-1)) == 0);
-	KASSERT((ucp & (CALLFRAMELEN-1)) == 0);
+	KASSERT((sip & STACK_ALIGNBYTES) == 0);
+	KASSERT((ucp & STACK_ALIGNBYTES) == 0);
 
 	/*
 	 * Now allocate space for a call frame, so that there's
 	 * space for the ABI-mandated stack linkage area in the
 	 * event the signal handler calls a another function.
 	 */
+#ifdef _LP64
+	/*
+	 * ELF V1: the handler may store its arguments in the parameter
+	 * save area of its caller's frame, eight doublewords above the
+	 * 48-byte header.  Without them it wrote over the siginfo.
+	 */
+	sp -= 48 + 8 * sizeof(register_t);
+#else
 	sp -= CALLFRAMELEN;
+#endif
 
 	/* Save register context. */
 	memset(&uc, 0, sizeof(uc));

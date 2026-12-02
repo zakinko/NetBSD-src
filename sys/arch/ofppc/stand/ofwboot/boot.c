@@ -208,12 +208,13 @@ static uint8_t ofw_cas_vec[] __aligned(8) = {
 	4,			/* option vectors 1 to 5 */
 
 	/*
-	 * 1: architecture levels.  The PTE layouts of these were checked:
-	 * 2.01 to 2.07 in byte 2, 3.00 and 3.10 in byte 3.  LoPAR 2.9
-	 * names byte 3 bit 0 "2.08" and reserves bit 1; PAPR 10.60, which
-	 * covers the ISA 3.1 processors that bit is for, defines it.
+	 * 1: architecture levels, those of the processors in the PVR
+	 * list and no others: 2.01 (the 970s) and 2.07 in byte 2, 3.00
+	 * and 3.10 in byte 3.  LoPAR 2.9 names byte 3 bit 0 "2.08" and
+	 * reserves bit 1; PAPR 10.60, which covers the ISA 3.1 processors
+	 * that bit is for, defines it.
 	 */
-	2, 0x00, 0x7f, 0xc0,
+	2, 0x00, 0x41, 0xc0,
 
 	/* 2 and 3: Ignore */
 	0, 0x80,

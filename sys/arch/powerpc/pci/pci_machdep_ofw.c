@@ -222,8 +222,8 @@ genofw_setup_pciintr_map(void *v, struct genppc_pci_chipset_businfo *pbi,
     int pcinode)
 {
 	int node;
-	u_int32_t map[160];
-	int parent, len;
+	u_int32_t *map;
+	int parent, len, maplen;
 	int curdev, foundirqs=0;
 	int i, reclen, nrofpcidevs=0;
 	u_int32_t acells, icells, pcells;
@@ -231,9 +231,25 @@ genofw_setup_pciintr_map(void *v, struct genppc_pci_chipset_businfo *pbi,
 	prop_dictionary_t sub=0;
 	pci_chipset_tag_t pc = (pci_chipset_tag_t)v;
 
-	len = OF_getprop(pcinode, "interrupt-map", map, sizeof(map));
-	if (len == -1)
+	/*
+	 * As long as the property is, up to what OF_getprop() carries.  A
+	 * PAPR host bridge maps every slot and pin, some 900 cells; what
+	 * did not fit in the 160 there used to be room for was dropped,
+	 * and the devices behind it were left without interrupts.
+	 */
+	maplen = OF_getproplen(pcinode, "interrupt-map");
+	if (maplen <= 0)
 		goto nomap;
+	if (maplen > PAGE_SIZE)
+		maplen = PAGE_SIZE;
+	map = kmem_alloc(maplen, KM_SLEEP);
+	len = OF_getprop(pcinode, "interrupt-map", map, maplen);
+	if (len <= 0) {
+		kmem_free(map, maplen);
+		goto nomap;
+	}
+	if (len > maplen)
+		len = maplen;
 
 	if (OF_getprop(pcinode, "#address-cells", &acells,
 	    sizeof(acells)) == -1)
@@ -296,6 +312,7 @@ genofw_setup_pciintr_map(void *v, struct genppc_pci_chipset_businfo *pbi,
 	/* the mapping is complete */
 	prop_object_release(dict);
 	aprint_debug("%s\n", prop_dictionary_externalize(pbi->pbi_properties));
+	kmem_free(map, maplen);
 	return;
 
 nomap:

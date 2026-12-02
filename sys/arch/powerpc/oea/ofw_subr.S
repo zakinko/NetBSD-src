@@ -72,11 +72,36 @@
  *
  * (others -- don't care)
  */
+/*
+ * Stack frames.  The 32-bit ones are what they always were: 16 bytes
+ * for ofwinit, 48 for the trampoline with the MSR and SDR1 kept at 8
+ * and 12, the LR in the caller's frame at 4.  Counting them in SZREG
+ * halved them and left r1 a multiple of 8 for Open Firmware.  ELF V1
+ * has the LR save area at 16 and wants the 48-byte header and eight
+ * doublewords of parameter save area in any frame a C function is
+ * called from.
+ */
+#ifdef _LP64
+#define	OFW_LR		16
+#define	OFW_FRAME	112
+#define	OFW_TFRAME	128
+#define	OFW_TMSR	112
+#define	OFW_TSDR1	120
+#define	OFW_STKTOP	48
+#else
+#define	OFW_LR		4
+#define	OFW_FRAME	16
+#define	OFW_TFRAME	48
+#define	OFW_TMSR	8
+#define	OFW_TSDR1	12
+#define	OFW_STKTOP	16
+#endif
+
 ENTRY_NOPROFILE(ofwinit)
 	/* Save return address, Push a stack frame. */
 	mflr	%r0
-	stptr	%r0,SZREG(%r1)
-	stptru	%r1,-2*SZREG(%r1)
+	stptr	%r0,OFW_LR(%r1)
+	stptru	%r1,-OFW_FRAME(%r1)
 
 #ifdef FIRMWORKSBUGS
 	mfmsr	%r0
@@ -151,8 +176,8 @@ ENTRY_NOPROFILE(ofwinit)
 #endif
 
 	/* Retrieve LR, pop stack frame. */
-	addi	%r1,%r1,2*SZREG
-	ldptr	%r0,SZREG(%r1)
+	addi	%r1,%r1,OFW_FRAME
+	ldptr	%r0,OFW_LR(%r1)
 	mtlr	%r0
 
 	blr
@@ -162,7 +187,7 @@ ENTRY_NOPROFILE(ofwinit)
  */
 ENTRY_NOPROFILE(openfirmware_trampoline)
 	mflr	%r0
-	stptr	%r0,SZREG(%r1)		/* save return address */
+	stptr	%r0,OFW_LR(%r1)		/* save return address */
 
 	/*
 	 * Push stack frame and save area:
@@ -171,7 +196,7 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 	 * [SP+4 slot for saved LR in callee]
 	 * [SP+0 saved SP]
 	 */
-	stptru	%r1,-6*SZREG(%r1)
+	stptru	%r1,-OFW_TFRAME(%r1)
 
 #ifdef FIRMWORKSBUGS
 	lis	%r4,ofwreal_incharge@ha
@@ -183,7 +208,7 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 1:
 #endif
 	mfmsr	%r4			/* save msr */
-	stptr	%r4,2*SZREG(%r1)
+	stptr	%r4,OFW_TMSR(%r1)
 
 	li	%r0,0			/* disable MMU */
 	mtmsr	%r0
@@ -197,7 +222,7 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 	 * Save SDR1.
 	 */
 	mfsdr1	%r4
-	stptr	%r4,3*SZREG(%r1)
+	stptr	%r4,OFW_TSDR1(%r1)
 #else
 	/* clear BAT translations */
 	mtdbatu	2,%r0
@@ -376,7 +401,7 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 	 * EFIKA 5200B / SmartFirmware: undo the firmware's leftover SDR1 zero
 	 * and user-valid BATs after the call.
 	 */
-	ldptr	%r4,3*SZREG(%r1)	/* restore kernel SDR1 (see save above) */
+	ldptr	%r4,OFW_TSDR1(%r1)	/* restore kernel SDR1 (see save above) */
 	sync
 	mtsdr1	%r4
 	isync
@@ -406,7 +431,7 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 #endif /* EFIKA_OFW_WORKAROUNDS */
 #endif /* PPC_OEA */
 
-	ldptr	%r4,2*SZREG(%r1)	/* restore msr */
+	ldptr	%r4,OFW_TMSR(%r1)	/* restore msr */
 #ifdef _LP64
 	mtmsrd	%r4			/* back to 64-bit mode; see above */
 #else
@@ -414,8 +439,8 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 #endif
 	isync
 4:	
-	addi	%r1,%r1,6*SZREG		/* pop stack frame and save area */
-	ldptr	%r0,SZREG(%r1)		/* return address */
+	addi	%r1,%r1,OFW_TFRAME	/* pop stack frame and save area */
+	ldptr	%r0,OFW_LR(%r1)		/* return address */
 	mtlr	%r0
 	blr
 
@@ -424,11 +449,11 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
  */
 ENTRY_NOPROFILE(openfirmware)
 	mflr	%r0
-	stptr	%r0,SZREG(%r1)		/* save return address */
+	stptr	%r0,OFW_LR(%r1)		/* save return address */
 
 	/* Switch to OpenFirmware stack. */
-	lis	%r7,firmstk+NBPG-16@ha
-	addi	%r7,%r7,firmstk+NBPG-16@l
+	lis	%r7,firmstk+NBPG-OFW_STKTOP@ha
+	addi	%r7,%r7,firmstk+NBPG-OFW_STKTOP@l
 	stptr	%r1,0(%r7)		/* stash away prev stack pointer */
 	mr	%r1,%r7
 
@@ -439,6 +464,6 @@ ENTRY_NOPROFILE(openfirmware)
 	bctrl
 
 	ldptr	%r1,0(%r1)		/* restore previous stack pointer */
-	ldptr	%r0,SZREG(%r1)		/* return address */
+	ldptr	%r0,OFW_LR(%r1)		/* return address */
 	mtlr	%r0
 	blr

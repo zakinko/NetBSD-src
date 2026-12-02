@@ -432,6 +432,20 @@ cpu_features_probe(void)
 		oeacpufeat |= OEACPU_64_BRIDGE;
 		oeacpufeat |= OEACPU_NOBAT;
 		break;
+
+	/*
+	 * The range this switch replaced, IBMRS64II to IBM970GX, also
+	 * took in the numbers it has no name for, POWER7's 0x003f among
+	 * them.  They keep what the range gave them; without it they
+	 * were taken for 32-bit processors with BATs.
+	 */
+	default:
+		if (vers >= IBMRS64II && vers <= IBM970GX) {
+			oeacpufeat |= OEACPU_64;
+			oeacpufeat |= OEACPU_64_BRIDGE;
+			oeacpufeat |= OEACPU_NOBAT;
+		}
+		break;
 	}
 
 	if (vers == MPC601) {

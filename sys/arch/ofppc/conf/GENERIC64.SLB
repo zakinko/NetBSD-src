@@ -10,7 +10,7 @@ include "arch/ofppc/conf/std.ofppc64.slb"
 
 # PAPR partitions (qemu -M pseries)
 options 	PIC_XICS
-options 	PIC_XIVE	# POWER9 and later, if ofwboot asked for it
+options 	PIC_XIVE	# POWER9 and later; ofwboot asks for it
 pvty*		at mainbus?	# PAPR virtual terminal
 
 # As in GENERIC64: COMPAT_NETBSD32 has no machine dependent half here.

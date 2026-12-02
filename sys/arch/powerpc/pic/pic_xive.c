@@ -47,6 +47,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/systm.h>
 #include <sys/atomic.h>
 #include <sys/cpu.h>
+#include <sys/exec_elf.h>
 #include <sys/intr.h>
 #include <sys/kmem.h>
 
@@ -58,6 +59,24 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #ifdef MULTIPROCESSOR
 #include <powerpc/pic/ipivar.h>
 #endif
+
+/*
+ * ofwboot asks the platform for exploitation mode only for a kernel
+ * that carries this.
+ */
+#define	_S(x)	__STRING(x)
+__asm(
+	".section\t\".note.netbsd.papr\", \"\", @note\n"
+	"\t.p2align\t2\n"
+	"\t.long\t" _S(ELF_NOTE_PAPR_NAMESZ) "\n"
+	"\t.long\t" _S(ELF_NOTE_PAPR_DESCSZ) "\n"
+	"\t.long\t" _S(ELF_NOTE_TYPE_PAPR_TAG) "\n"
+	"\t.ascii\t" _S(ELF_NOTE_PAPR_NAME) "\n"
+	"\t.long\t" _S(ELF_NOTE_PAPR_XIVE) "\n"
+	"\t.p2align\t2\n"
+	"\t.previous\n"
+);
+#undef _S
 
 /* Table 175 */
 #define	H_INT_GET_SOURCE_INFO	0x3a8

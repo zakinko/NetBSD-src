@@ -291,4 +291,17 @@
 
 #define R_TYPE(name) 		__CONCAT(R_PPC_,name)
 
+/*
+ * A kernel for a PAPR partition says in this note what the boot loader
+ * may claim for it in ibm,client-architecture-support.  PAPR defines no
+ * note for this; the name and the layout are NetBSD's.  The descriptor
+ * is one word of flags.  The type is not a small number because tools
+ * take a note of type 1 whose name begins "NetBSD" for the identity note.
+ */
+#define	ELF_NOTE_PAPR_NAMESZ		12
+#define	ELF_NOTE_PAPR_NAME		"NetBSD-PAPR\0"
+#define	ELF_NOTE_PAPR_DESCSZ		4
+#define	ELF_NOTE_TYPE_PAPR_TAG		0x50415052	/* "PAPR" */
+#define	ELF_NOTE_PAPR_XIVE		0x00000001	/* XIVE exploitation */
+
 #endif /* _POWERPC_ELF_MACHDEP_H_ */

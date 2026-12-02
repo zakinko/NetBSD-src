@@ -183,7 +183,9 @@ chain(boot_entry_t entry, char *args, void *ssym, void *esym)
  * supports through the root node's "ibm,client-architecture-support"
  * method, and on a platform built on ISA 3.0 or later it has to choose
  * the page table model there (Table 515, notes 9 and 10).  The Boot
- * Loader Note in the same section puts the call in the boot loader.
+ * Loader Note in the same section puts the call in the boot loader, to
+ * be made to suit the kernel being loaded, so main() calls this once it
+ * has one.
  *
  * The kernel keeps a hashed page table through the hcall()s of 14.5.4.1,
  * and says so; the vectors it has no use for carry the Ignore bit, which
@@ -238,8 +240,51 @@ static uint8_t ofw_cas_vec[] __aligned(8) = {
 	0x00,			/* 24 hashed page table only */
 };
 
+/*
+ * Whether the kernel carries NetBSD's PAPR note with the XIVE flag set
+ * (<powerpc/elf_machdep.h>).  A kernel that does is LP64 and big-endian;
+ * anything else is taken not to.  fd is the kernel as loadfile() left it.
+ */
+static int
+kernel_xive(int fd)
+{
+	struct {
+		Elf64_Nhdr nh;
+		char name[ELF_NOTE_PAPR_NAMESZ];
+		uint32_t desc;
+	} note;
+	Elf64_Ehdr eh;
+	Elf64_Shdr sh;
+	int i;
+
+	if (lseek(fd, 0, SEEK_SET) == -1 ||
+	    read(fd, &eh, sizeof(eh)) != sizeof(eh) ||
+	    memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+	    eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+	    eh.e_ident[EI_DATA] != ELFDATA2MSB ||
+	    eh.e_shentsize != sizeof(sh))
+		return 0;
+	for (i = 0; i < eh.e_shnum; i++) {
+		if (lseek(fd, eh.e_shoff + i * sizeof(sh), SEEK_SET) == -1 ||
+		    read(fd, &sh, sizeof(sh)) != sizeof(sh))
+			break;
+		if (sh.sh_type != SHT_NOTE || sh.sh_size != sizeof(note))
+			continue;
+		if (lseek(fd, sh.sh_offset, SEEK_SET) == -1 ||
+		    read(fd, &note, sizeof(note)) != sizeof(note))
+			break;
+		if (note.nh.n_namesz == ELF_NOTE_PAPR_NAMESZ &&
+		    note.nh.n_descsz == ELF_NOTE_PAPR_DESCSZ &&
+		    note.nh.n_type == ELF_NOTE_TYPE_PAPR_TAG &&
+		    memcmp(note.name, ELF_NOTE_PAPR_NAME,
+		    sizeof(note.name)) == 0)
+			return (note.desc & ELF_NOTE_PAPR_XIVE) != 0;
+	}
+	return 0;
+}
+
 static void
-ofw_cas(int chosen)
+ofw_cas(int chosen, int kernel)
 {
 	uint8_t sup[64];
 	int root, len, i, cells[2];	/* the argument, then err? */
@@ -261,13 +306,21 @@ ofw_cas(int chosen)
 		}
 		/*
 		 * Byte 23 bits 0-1: 0b01 XIVE exploitation only, 0b10
-		 * either.  Where XIVE is offered, ask for it; the kernel
-		 * drives both, and finds which from the interrupt
-		 * controller node the platform then presents.
+		 * either.  Where XIVE is offered and the kernel says it
+		 * drives it, ask for it; the kernel finds which it got
+		 * from the interrupt controller node the platform then
+		 * presents.
 		 */
 		if (sup[i] == 23 && ((sup[i + 1] & 0xc0) == 0x40 ||
-		    (sup[i + 1] & 0xc0) == 0x80))
-			ofw_cas_vec[sizeof(ofw_cas_vec) - 2] = 0x40;
+		    (sup[i + 1] & 0xc0) == 0x80)) {
+			if (kernel_xive(kernel))
+				ofw_cas_vec[sizeof(ofw_cas_vec) - 2] = 0x40;
+			else if ((sup[i + 1] & 0xc0) == 0x40) {
+				printf("platform offers only XIVE, which the "
+				    "kernel does not drive; not negotiating\n");
+				return;
+			}
+		}
 	}
 
 	if ((root = OF_open("/")) == -1)
@@ -294,6 +347,7 @@ main(void)
 	int chosen, cpu, cpunode, j, is64=0;
 	char bootline[512];		/* Should check size? */
 	char *cp;
+	int fd;
 	u_long marks[MARK_MAX];
 	u_int32_t entry;
 	void *ssym, *esym;
@@ -314,8 +368,6 @@ main(void)
 		printf("Invalid Openfirmware environment\n");
 		OF_exit();
 	}
-
-	ofw_cas(chosen);
 
 	/* lets see if we can guess the 64bittedness */
 	if (OF_getprop(chosen, "cpu", &cpu, sizeof cpu) ==  sizeof(cpu)) {
@@ -347,7 +399,8 @@ main(void)
 				DPRINTF("Trying %s\n", kernels64[i]);
 
 				marks[MARK_START] = 0;
-				if (loadfile(kernels64[i], marks, LOAD_KERNEL) >= 0)
+				fd = loadfile(kernels64[i], marks, LOAD_KERNEL);
+				if (fd >= 0)
 					goto loaded;
 			}
 		} else {
@@ -355,7 +408,8 @@ main(void)
 				DPRINTF("Trying %s\n", kernels[i]);
 
 				marks[MARK_START] = 0;
-				if (loadfile(kernels[i], marks, LOAD_KERNEL) >= 0)
+				fd = loadfile(kernels[i], marks, LOAD_KERNEL);
+				if (fd >= 0)
 					goto loaded;
 			}
 		}
@@ -363,6 +417,7 @@ main(void)
 		boothowto |= RB_ASKNAME;
 	}
  loaded:
+	ofw_cas(chosen, fd);
 
 #ifdef	__notyet__
 	OF_setprop(chosen, "bootpath", opened_name, strlen(opened_name) + 1);

@@ -752,6 +752,12 @@ exec_elf_makecmds(struct lwp *l, struct exec_package *epp)
 		pos = (Elf_Addr)startp;
 	}
 
+	/*
+	 * An ET_EXEC image is not moved.  Nothing set this for one, and
+	 * powerpc64's setregs() added what was left in the package to the
+	 * addresses in the entry's function descriptor.
+	 */
+	epp->ep_entryoffset = 0;
 	if (is_dyn && (error = elf_placedynexec(epp, eh, ph)) != 0) {
 		VOP_UNLOCK(epp->ep_vp);
 		goto bad;

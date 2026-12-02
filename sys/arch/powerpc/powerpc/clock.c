@@ -70,6 +70,12 @@ uint32_t ticks_per_sec;
 uint32_t ticks_per_msec;
 uint32_t ns_per_tick;
 uint32_t ticks_per_intr = 0;
+/*
+ * How many bits the decrementer has: 32, unless the platform says more
+ * in a cpu node's "ibm,dec-bits" (PAPR 10.60, B.6.2.2).  A POWER9 has
+ * 56 when LPCR[LD] is set (POWER9 User's Manual 2.1, 4.6.9).
+ */
+u_int decr_bits = 32;
 
 #ifdef PPC_OEA601
 static struct timecounter powerpc_601_timecounter = {
@@ -143,7 +149,7 @@ decr_intr(struct clockframe *cfp)
 	int pri;
 	u_long tb;
 	long ticks;
-	int32_t dec;
+	register_t dec;
 	int nticks;
 
 	/* Check whether we are initialized */
@@ -155,14 +161,21 @@ decr_intr(struct clockframe *cfp)
 	 * we arrange for earlier interrupt next time.
 	 */
 	/*
-	 * DEC is a 32-bit signed count (Book III 2.01, 6.3; ISA 2.07,
-	 * 7.4), and mfspr of a 32-bit SPR fills the high word of RT with
-	 * zeros rather than the sign (Book III 2.01, 3.4.1).  Read into a long, an expired count
-	 * looked positive, was written back unchanged, and the interrupt
-	 * never stopped; an int is extended as the signed value it is.
+	 * DEC is a signed count of decr_bits bits.  At 32 mfspr fills the
+	 * high word of RT with zeros rather than the sign (Book III 2.01,
+	 * 3.4.1), so an expired count read into a long looked positive,
+	 * was written back unchanged, and the interrupt never stopped.
+	 * Wider than that, the low 32 bits alone are not the count: left
+	 * for 2^31 ticks or more they can read as positive while the
+	 * decrementer is long past zero.  Extend from the bit that is the
+	 * sign.
 	 */
 	__asm ("mfdec %0" : "=r"(dec));
-	ticks = dec;
+#ifdef _LP64
+	ticks = (long)(dec << (64 - decr_bits)) >> (64 - decr_bits);
+#else
+	ticks = (int32_t)dec;
+#endif
 	for (nticks = 0; ticks < 0; nticks++)
 		ticks += ticks_per_intr;
 	__asm volatile ("mtdec %0" :: "r"(ticks));
@@ -242,11 +255,13 @@ delay(unsigned int n)
 #endif /* !_ARCH_PPC64 */
 	{
 		tb = mftb();
-		if (ticks_per_msec != 0 && n >= 1000) {
-			tb += (n / 1000ULL) * ticks_per_msec;
-			n = n % 1000;
-		}
-		tb += (n * 1000ULL + ns_per_tick - 1) / ns_per_tick;
+		/*
+		 * From the frequency, not from ns_per_tick: that is a
+		 * whole number of nanoseconds, 1 for the 512MHz timebase
+		 * of a POWER8 or later where a tick is 1.95, and the wait
+		 * came out that much too long.
+		 */
+		tb += ((uint64_t)n * ticks_per_sec + 999999) / 1000000;
 #ifdef _ARCH_PPC64
 		__asm volatile ("1: mftb %0; cmpld %0,%1; blt 1b;"
 			      : "=&r"(scratch) : "r"(tb)

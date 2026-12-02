@@ -478,6 +478,15 @@ init_decrementer(void)
 	__asm volatile ("mfmsr %0; andi. %1,%0,%2; mtmsr %1"
 		: "=r"(msr), "=r"(scratch) : "K"((u_short)~PSL_EE));
 	ns_per_tick = 1000000000 / ticks_per_sec;
+	{
+		extern u_int decr_bits;
+		const int cpu0 = OF_finddevice("/cpus/@0");
+		uint32_t bits;
+
+		if (cpu0 != -1 && OF_getprop(cpu0, "ibm,dec-bits", &bits,
+		    sizeof(bits)) == sizeof(bits) && bits > 32 && bits <= 64)
+			decr_bits = bits;
+	}
 	ticks_per_intr = ticks_per_sec / hz;
 	cpu_timebase = ticks_per_sec;
 

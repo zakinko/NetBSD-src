@@ -888,17 +888,43 @@ va_to_vsid(const struct pmap *pm, vaddr_t addr)
 #if defined(PMAP_OEA64_SLB)
 	const register_t esid = addr >> ADDR_SR_SHFT;
 
-	KASSERT(esid < VSID_SLB_ESIDS ||
-	    (esid | (VSID_SLB_ESIDS - 1)) == (register_t)-1 >> ADDR_SR_SHFT);
+	/*
+	 * The half is chosen by whether the address is past what a user
+	 * may map, not by its top bit: an address between there and the
+	 * kernel's must not get the VSID of the user segment its low bits
+	 * name, or 2^48 + x reaches the page at x.  Nothing is ever
+	 * entered for a user pmap in the upper half, so such an address
+	 * finds no PTE.
+	 */
 	const register_t idx = pm->pm_vsid & (NPMAPS - 1);
 
 	return (idx << (VSID_SLB_ESID_BITS + 1)) |
-	    ((esid >> (63 - ADDR_SR_SHFT)) << VSID_SLB_ESID_BITS) |
+	    ((register_t)(esid >= VSID_SLB_ESIDS) << VSID_SLB_ESID_BITS) |
 	    (((esid * VSID_SLB_ESID_MULT) ^ (idx * VSID_SLB_PMAP_MULT)) &
 	     (VSID_SLB_ESIDS - 1));
 #else
 	return VSID_MAKE(addr >> ADDR_SR_SHFT, pm->pm_vsid) >> SR_VSID_SHFT;
 #endif
+}
+
+/*
+ * The PP of a page.  SLB entries stay loaded across the return to user
+ * mode, so on PMAP_OEA64_SLB a kernel page is only out of a process's
+ * reach if its PP says so: 0b10 and 0b11 grant problem state the access
+ * whichever key applies, while 0b000 is read/write under key 0 and no
+ * access under key 1, which is what Kp gives it (Power ISA 2.07 Book
+ * III-S 5.7.9.2, Figure 32).  That leaves the kernel's read-only pages
+ * writable to the kernel.  0b110 would keep them read-only, but the
+ * 970 predates that encoding.
+ */
+static inline register_t
+pmap_prot_pp(const struct pmap *pm, vm_prot_t prot)
+{
+#if defined(PMAP_OEA64_SLB)
+	if (pm == pmap_kernel())
+		return 0;
+#endif
+	return (prot & VM_PROT_WRITE) ? PTE_BW : PTE_BR;
 }
 
 static inline register_t
@@ -1826,6 +1852,8 @@ pmap_slb_switch(void)
  * choice, not a rule -- round robin needs no state beyond the cursor and
  * gives every entry a turn.
  */
+#define	USER_WINDOW_ESID	((register_t)((vaddr_t)USER_ADDR >> ADDR_SR_SHFT))
+
 int
 pmap_slb_fault(struct pmap *pm, vaddr_t va)
 {
@@ -1834,6 +1862,16 @@ pmap_slb_fault(struct pmap *pm, vaddr_t va)
 	const register_t want = esid << SLBE_ESID_SHFT;
 	unsigned int i, index = SLB_NENTRIES;
 	register_t old_e;
+
+	/*
+	 * The kernel's addresses are the kernel's whoever missed on one.
+	 * Made from a process's pmap, the entry would still be there when
+	 * the kernel next used the segment, and translate it to a VSID
+	 * with nothing in it.  The process gets no further this way: the
+	 * pages are PP 0b000, which its key denies.
+	 */
+	if ((esid | (VSID_SLB_ESIDS - 1)) == (register_t)-1 >> ADDR_SR_SHFT)
+		pm = pmap_kernel();
 
 	/*
 	 * Every entry, including the two that are reserved: 4.4.1 is
@@ -1849,6 +1887,13 @@ pmap_slb_fault(struct pmap *pm, vaddr_t va)
 			break;
 		}
 	}
+
+	/*
+	 * The window's ESID goes in the window's entry, where
+	 * pmap_setusr() will replace it, never in a second one.
+	 */
+	if (index == SLB_NENTRIES && esid == USER_WINDOW_ESID)
+		index = SLB_WINDOW;
 
 	/* A free one, from the entries that may be taken. */
 	if (index == SLB_NENTRIES) {
@@ -1879,8 +1924,6 @@ pmap_slb_fault(struct pmap *pm, vaddr_t va)
 
 	return 1;
 }
-
-#define	USER_WINDOW_ESID	((register_t)((vaddr_t)USER_ADDR >> ADDR_SR_SHFT))
 
 /*
  * Map one user segment where the kernel can reach it, for copyin() and
@@ -3094,10 +3137,7 @@ pmap_enter(pmap_t pm, vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 		pte_lo |= PTE_I;
 	}
 
-	if (prot & VM_PROT_WRITE)
-		pte_lo |= PTE_BW;
-	else
-		pte_lo |= PTE_BR;
+	pte_lo |= pmap_prot_pp(pm, prot);
 
 	/*
 	 * If this was in response to a fault, "pre-fault" the PTE's
@@ -3204,10 +3244,7 @@ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 #endif
 	}
 
-	if (prot & VM_PROT_WRITE)
-		pte_lo |= PTE_BW;
-	else
-		pte_lo |= PTE_BR;
+	pte_lo |= pmap_prot_pp(pmap_kernel(), prot);
 
 	/*
 	 * We don't care about REF/CHG on PVOs on the unmanaged list.
@@ -3462,7 +3499,13 @@ pmap_protect(pmap_t pm, vaddr_t va, vaddr_t endva, vm_prot_t prot)
 		 * Change the protection of the page.
 		 */
 		pvo->pvo_pte.pte_lo &= ~PTE_PP;
-		pvo->pvo_pte.pte_lo |= PTE_BR;
+		pvo->pvo_pte.pte_lo |=
+		    pmap_prot_pp(pvo->pvo_pmap, VM_PROT_READ);
+#if defined(PMAP_OEA64) || defined(PMAP_OEA64_SLB)
+		/* Execute permission is the PTE's own here; see pmap_enter */
+		if ((prot & VM_PROT_EXECUTE) == 0)
+			pvo->pvo_pte.pte_lo |= PTE_N;
+#endif
 
 		/*
 		 * If the PVO is in the page table, update
@@ -3552,7 +3595,13 @@ pmap_pp_protect(struct pmap_page *pp, paddr_t pa, vm_prot_t prot)
 		 * If this entry is already RO, don't diddle with the
 		 * page table.
 		 */
-		if ((pvo->pvo_pte.pte_lo & PTE_PP) == PTE_BR) {
+		if ((pvo->pvo_pte.pte_lo & PTE_PP) ==
+		    pmap_prot_pp(pvo->pvo_pmap, VM_PROT_READ)
+#if defined(PMAP_OEA64) || defined(PMAP_OEA64_SLB)
+		    && ((prot & VM_PROT_EXECUTE) != 0 ||
+			(pvo->pvo_pte.pte_lo & PTE_N) != 0)
+#endif
+		    ) {
 			PMAP_PVO_CHECK(pvo);
 			continue;
 		}
@@ -3564,7 +3613,13 @@ pmap_pp_protect(struct pmap_page *pp, paddr_t pa, vm_prot_t prot)
 		 */
 		pt = pmap_pvo_to_pte(pvo, -1);
 		pvo->pvo_pte.pte_lo &= ~PTE_PP;
-		pvo->pvo_pte.pte_lo |= PTE_BR;
+		pvo->pvo_pte.pte_lo |=
+		    pmap_prot_pp(pvo->pvo_pmap, VM_PROT_READ);
+#if defined(PMAP_OEA64) || defined(PMAP_OEA64_SLB)
+		/* Execute permission is the PTE's own here; see pmap_enter */
+		if ((prot & VM_PROT_EXECUTE) == 0)
+			pvo->pvo_pte.pte_lo |= PTE_N;
+#endif
 		if (pt != NULL) {
 			pmap_pte_change(pt, &pvo->pvo_pte, pvo->pvo_vaddr);
 			PVO_WHERE(pvo, PMAP_PAGE_PROTECT);

@@ -210,6 +210,25 @@
 #endif
 
 /*
+ * The exception is the vector the LR points into.  The vectors are 0x100
+ * apart except the four from 0xf00, which are told apart by 0x20; the
+ * code copied to those branches from within its first 0x20 bytes.
+ */
+#if defined(_LP64)
+#define	EXC_FROM_LR(r)							\
+	cmplwi	r,0x0f00;						\
+	blt	97f;							\
+	cmplwi	r,0x0f80;						\
+	bge	97f;							\
+	andi.	r,r,0xffe0;						\
+	b	98f;							\
+97:	andi.	r,r,0xff00;						\
+98:
+#else
+#define	EXC_FROM_LR(r)	andi.	r,r,0xff00;
+#endif
+
+/*
  * This code gets copied to all the trap vectors
  * (except ISI/DSI, ALI, the interrupts).
  */
@@ -240,6 +259,36 @@ _C_LABEL(trapcode):
 	bla	s_trap
 #endif
 _C_LABEL(trapsize) = .-_C_LABEL(trapcode)
+
+#if defined(_LP64)
+/*
+ * 0xf00, 0xf20, 0xf40 and 0xf60 are 0x20 apart (Power ISA 2.07 Book
+ * III-S, Figure 52: Performance Monitor, Vector Unavailable, VSX
+ * Unavailable, Facility Unavailable), and trapcode is longer than that.
+ * Copied to 0xf20 it ran over 0xf40, so a VSX Unavailable interrupt
+ * entered it part way through, past the instructions that save r28-r31
+ * and the stack pointer.  This much fits; the rest is out of line.
+ */
+/* LINTSTUB: Var: int shorttrap[1], shorttrapsize[1]; */
+	.globl	_C_LABEL(shorttrap),_C_LABEL(shorttrapsize)
+_C_LABEL(shorttrap):
+	mtsprg1	%r1			/* save SP */
+	GET_CPUINFO(%r1)
+	streg	%r28,(CI_TEMPSAVE+CPUSAVE_R28)(%r1)	/* free r28 */
+	mflr	%r28			/* save LR */
+	bla	s_shorttrap
+_C_LABEL(shorttrapsize) = .-_C_LABEL(shorttrap)
+
+s_shorttrap:
+	streg	%r29,(CI_TEMPSAVE+CPUSAVE_R29)(%r1)	/* free r29 */
+	streg	%r30,(CI_TEMPSAVE+CPUSAVE_R30)(%r1)	/* free r30 */
+	streg	%r31,(CI_TEMPSAVE+CPUSAVE_R31)(%r1)	/* free r31 */
+	mfsprg1	%r1			/* restore SP */
+	mfcr	%r29			/* save CR */
+	mfsrr1	%r31
+	mtcr	%r31
+	b	s_trap
+#endif
 
 /*
  * For ALI: has to save DSISR and DAR
@@ -1042,7 +1091,7 @@ _C_LABEL(ddbsize) = .-_C_LABEL(ddblow)
 	mfxer	%r3;						\
 	mfctr	%r4;						\
 	mflr	%r5;						\
-	andi.	%r5,%r5,0xff00;					\
+	EXC_FROM_LR(%r5)					\
 	stint	%r3,FRAME_XER(%r1);				\
 	streg	%r4,FRAME_CTR(%r1);				\
 	streg	%r30,FRAME_SRR0(%r1);			\

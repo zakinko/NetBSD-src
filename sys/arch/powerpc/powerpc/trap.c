@@ -375,6 +375,21 @@ vm_signal:
 			tf->tf_srr0 += 4;
 		break;
 
+	case EXC_VSX|EXC_USER:
+	case EXC_FAC|EXC_USER:
+		/*
+		 * VSX, and the facilities the FSCR gates (the DSCR at
+		 * SPR 3, the TAR, ...).  Nothing here turns them on for a
+		 * process, so to it the instruction does not exist.
+		 */
+		KSI_INIT_TRAP(&ksi);
+		ksi.ksi_signo = SIGILL;
+		ksi.ksi_trap = type & ~EXC_USER;
+		ksi.ksi_addr = (void *)tf->tf_srr0;
+		ksi.ksi_code = ILL_ILLOPC;
+		(*p->p_emul->e_trapsignal)(l, &ksi);
+		break;
+
 	case EXC_PERF|EXC_USER:
 		/* Not really, but needed due to how trap_subr.S works */
 	case EXC_VEC|EXC_USER:

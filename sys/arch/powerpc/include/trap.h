@@ -54,6 +54,8 @@
 
 /* The following are only available on 7400(G4): */
 #define	EXC_VEC		0x0f20		/* AltiVec Unavailable */
+#define	EXC_VSX		0x0f40		/* VSX Unavailable */
+#define	EXC_FAC		0x0f60		/* Facility Unavailable */
 #define	EXC_VECAST	0x1600		/* AltiVec Assist */
 
 /* The following are only available on 604/750/7400: */

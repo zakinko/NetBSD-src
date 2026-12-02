@@ -130,6 +130,9 @@ void
 oea_init(void (*handler)(void))
 {
 	extern int trapcode[], trapsize[];
+#ifdef _LP64
+	extern int shorttrap[], shorttrapsize[];
+#endif
 #if defined(PPC_OEA64_SLB)
 	extern int dsegtrap[], dsegsize[];
 	extern int isegtrap[], isegsize[];
@@ -272,9 +275,19 @@ oea_init(void (*handler)(void))
 			break;
 #endif
 		case EXC_PERF:
+#ifdef _LP64
+			/* Four vectors 0x20 apart; see shorttrap. */
+			size = (size_t)shorttrapsize;
+			KASSERT(size <= 0x20);
+			memcpy((void *)exc, shorttrap, size);
+			memcpy((void *)(exc_base + EXC_VEC), shorttrap, size);
+			memcpy((void *)(exc_base + EXC_VSX), shorttrap, size);
+			memcpy((void *)(exc_base + EXC_FAC), shorttrap, size);
+#else
 			size = (size_t)trapsize;
 			memcpy((void *)exc, trapcode, size);
 			memcpy((void *)(exc_base + EXC_VEC),  trapcode, size);
+#endif
 			break;
 #if defined(DDB) || defined(KGDB)
 		case EXC_RUNMODETRC:

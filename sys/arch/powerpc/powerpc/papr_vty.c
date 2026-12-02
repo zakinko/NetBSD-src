@@ -239,6 +239,22 @@ pvty_pollin(void *arg)
 		callout_schedule(&sc->sc_poll, PVTY_POLL);
 }
 
+/*
+ * H_PUT_TERM_CHAR takes all of the data or none, and answers H_Busy
+ * while the other end has no room (17.5.2.1.2).  Nothing says when it
+ * will have, so wait a while and then let the data go: these are
+ * called with interrupts blocked, and the console must not be able to
+ * stop the machine.
+ */
+static void
+pvty_put_wait(register_t termno, const u_char *buf, int n)
+{
+	int tries = 2000;
+
+	while (pvty_put(termno, buf, n) == H_BUSY && --tries > 0)
+		DELAY(10);
+}
+
 static void
 pvty_start(struct tty *tp)
 {
@@ -255,8 +271,7 @@ pvty_start(struct tty *tp)
 	tp->t_state |= TS_BUSY;
 	while (tp->t_outq.c_cc != 0) {
 		n = q_to_b(&tp->t_outq, buf, sizeof(buf));
-		while (pvty_put(sc->sc_termno, buf, n) == H_BUSY)
-			continue;
+		pvty_put_wait(sc->sc_termno, buf, n);
 	}
 	tp->t_state &= ~TS_BUSY;
 	ttypull(tp);
@@ -393,8 +408,7 @@ pvty_cnputc(dev_t dev, int c)
 {
 	u_char ch = c;
 
-	while (pvty_put(pvty_cntermno, &ch, 1) == H_BUSY)
-		continue;
+	pvty_put_wait(pvty_cntermno, &ch, 1);
 }
 
 static void

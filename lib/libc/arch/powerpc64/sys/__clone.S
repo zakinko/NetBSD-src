@@ -53,9 +53,23 @@ ENTRY(__clone)
 	cmpptri	%r3,0
 	bnelr			/* We're the parent, just return. */
 
+#if !defined(_CALL_ELF) || _CALL_ELF == 1
+	/*
+	 * ELF V1: fn is a function descriptor, the entry point and then
+	 * the TOC it expects.  Keep our own TOC for the call to _exit.
+	 */
+	mr	%r31,%r2
+	ld	%r0,0(%r7)
+	ld	%r2,8(%r7)
+	mtctr	%r0
+	mr	%r3,%r6		/* arg */
+	bctrl			/* Call the clone's entry point. */
+	mr	%r2,%r31
+#else
 	mtlr	%r7		/* fn */
 	mr	%r3,%r6		/* arg */
 	blrl			/* Call the clone's entry point. */
+#endif
 
 	bl	PIC_PLT(_C_LABEL(_exit))
 	nop

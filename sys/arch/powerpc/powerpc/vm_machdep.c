@@ -113,9 +113,20 @@ cpu_lwp_fork(struct lwp *l1, struct lwp *l2, void *stack, size_t stacksize,
 	 * reserve enough at the top to store the previous LR.
 	 */
 	if (stack != NULL) {
+#ifdef _LP64
+		/*
+		 * ELF V1: what the child calls first saves its LR at
+		 * 16(r1) and may use the parameter save area above the
+		 * 48-byte header, so leave it a minimal frame.
+		 */
+		l2->l_md.md_utf->tf_fixreg[1] =
+		    (((register_t)stack + stacksize) & ~STACK_ALIGNBYTES)
+		    - (48 + 8 * sizeof(register_t));
+#else
 		l2->l_md.md_utf->tf_fixreg[1] =	
 		    ((register_t)stack + stacksize - STACK_ALIGNBYTES)
 			& ~STACK_ALIGNBYTES;
+#endif
 	}
 
 	/*

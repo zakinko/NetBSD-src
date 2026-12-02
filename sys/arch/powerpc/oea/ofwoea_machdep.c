@@ -226,11 +226,44 @@ ofwoea_initppc(u_int startkernel, u_int endkernel, char *args)
 
 #if NKSYMS || defined(DDB) || defined(MODULAR)
 	/* get info of kernel symbol table from bootloader */
-	memcpy(&startsym, args + strlen(args) + 1, sizeof(startsym));
-	memcpy(&endsym, args + strlen(args) + 1 + sizeof(startsym),
-	    sizeof(endsym));
-	if (startsym == NULL || endsym == NULL)
-	    startsym = endsym = NULL;
+	/*
+	 * ofwboot leaves ssym, esym and a magic number after the
+	 * arguments, the first two as wide as its own pointers.  A 32-bit
+	 * one loads a 64-bit kernel and the other way round, so find the
+	 * magic number to learn which this was; read at the kernel's
+	 * width, the other loader's two pointers came out as one.  A
+	 * loader that leaves no magic number -- macppc's did not -- is
+	 * read at the kernel's width, as before.
+	 */
+	{
+		const char * const p = args + strlen(args) + 1;
+		uint32_t magic, s32[2];
+		uint64_t s64[2];
+
+		startsym = endsym = NULL;
+		memcpy(&magic, p + sizeof(s32), sizeof(magic));
+		if (magic == 0x19730224) {
+			memcpy(s32, p, sizeof(s32));
+			startsym = (void *)(uintptr_t)s32[0];
+			endsym = (void *)(uintptr_t)s32[1];
+		} else {
+			memcpy(&magic, p + sizeof(s64), sizeof(magic));
+			if (magic == 0x19730224) {
+				memcpy(s64, p, sizeof(s64));
+				if ((uintptr_t)s64[0] == s64[0] &&
+				    (uintptr_t)s64[1] == s64[1]) {
+					startsym = (void *)(uintptr_t)s64[0];
+					endsym = (void *)(uintptr_t)s64[1];
+				}
+			} else {
+				memcpy(&startsym, p, sizeof(startsym));
+				memcpy(&endsym, p + sizeof(startsym),
+				    sizeof(endsym));
+			}
+		}
+		if (startsym == NULL || endsym == NULL)
+			startsym = endsym = NULL;
+	}
 #endif
 
 	/* Parse the args string */

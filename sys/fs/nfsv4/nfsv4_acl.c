@@ -705,38 +705,24 @@ nfsv4_sacl_put(XDR *x)
 }
 
 /*
- * May cred read (or, write, set) the sacl of vp?  By ACE4_SACL_ACCESS
- * (draft-ietf-nfsv4-acls-update-06 8.3.1, L5701) where an ACE that
- * applies to cred names it, the first such deciding as in s6.2.1; where
- * none does, as before that bit: anyone may read the (empty) sacl, and
- * setting it takes what setting an ACL takes, WRITE_ACL.  This server
- * evaluates the bit itself, as no VOP_ACCESS mode stands for it.
+ * What the first ALLOW or DENY ACE of acl that applies to cred and names
+ * perm says, s6.2.1: 1 allowed, 0 denied, -1 no such ACE.  Whether one
+ * of OWNER_RIGHTS@ applies goes to *orp.  An inherit-only ACE decides
+ * nothing.
  */
-uint32_t
-nfsv4_sacl_access(struct vnode *vp, kauth_cred_t cred, bool write)
+static int
+acl_decide(const struct acl *acl, const struct vattr *va, kauth_cred_t cred,
+    acl_perm_t perm, bool *orp)
 {
 	const struct acl_entry *ae;
-	struct acl *acl;
-	struct vattr va;
 	uid_t uid = kauth_cred_geteuid(cred);
+	int ismember;
 	bool match;
-	int decided = -1, error, ismember;
 	u_int i;
 
-	if (uid == 0)
-		return NFS4_OK;
-	vn_lock(vp, LK_SHARED | LK_RETRY);
-	error = VOP_GETATTR(vp, &va, lwp0.l_cred);
-	VOP_UNLOCK(vp);
-	if (error != 0)
-		return nfsv4_errno(error);
-	if (nfsv4_acl_get(vp, nfsv4_acl_type_all(vp), lwp0.l_cred,
-	    &acl) != NFS4_OK)
-		acl = NULL;
-	for (i = 0; acl != NULL && decided < 0 && i < acl->acl_cnt; i++) {
+	for (i = 0; i < acl->acl_cnt; i++) {
 		ae = &acl->acl_entry[i];
 		if ((ae->ae_flags & ACL_ENTRY_INHERIT_ONLY) != 0 ||
-		    (ae->ae_perm & ACL_SACL_ACCESS) == 0 ||
 		    (ae->ae_entry_type != ACL_ENTRY_TYPE_ALLOW &&
 		    ae->ae_entry_type != ACL_ENTRY_TYPE_DENY))
 			continue;
@@ -744,13 +730,13 @@ nfsv4_sacl_access(struct vnode *vp, kauth_cred_t cred, bool write)
 		switch (ae->ae_tag) {
 		case ACL_USER_OBJ:
 		case ACL_OWNER_RIGHTS:
-			match = uid == va.va_uid;
+			match = uid == va->va_uid;
 			break;
 		case ACL_USER:
 			match = uid == ae->ae_id;
 			break;
 		case ACL_GROUP_OBJ:
-			match = kauth_cred_ismember_gid(cred, va.va_gid,
+			match = kauth_cred_ismember_gid(cred, va->va_gid,
 			    &ismember) == 0 && ismember;
 			break;
 		case ACL_GROUP:
@@ -764,19 +750,51 @@ nfsv4_sacl_access(struct vnode *vp, kauth_cred_t cred, bool write)
 			match = false;
 			break;
 		}
-		if (match)
-			decided = ae->ae_entry_type == ACL_ENTRY_TYPE_ALLOW;
+		if (match && ae->ae_tag == ACL_OWNER_RIGHTS && orp != NULL)
+			*orp = true;
+		if (match && (ae->ae_perm & perm) != 0)
+			return ae->ae_entry_type == ACL_ENTRY_TYPE_ALLOW;
 	}
-	if (acl != NULL)
-		acl_free(acl);
-	if (decided >= 0)
-		return decided ? NFS4_OK : NFS4ERR_ACCESS;
-	if (!write)
+	return -1;
+}
+
+/*
+ * May cred read (or, write, set) the sacl of vp?  By ACE4_SACL_ACCESS
+ * (draft-ietf-nfsv4-acls-update-06 8.3.1, L5701) where an ACE that
+ * applies to cred names it; where none does, as before that bit: anyone
+ * may read the (empty) sacl, and setting it takes what setting an ACL
+ * takes, WRITE_ACL, which the owner has without an ACE unless
+ * OWNER_RIGHTS@ takes it away (8.4.3).  This server evaluates the bits
+ * itself: VOP_ACCESS takes no mode for them.
+ */
+uint32_t
+nfsv4_sacl_access(struct vnode *vp, kauth_cred_t cred, bool write)
+{
+	struct acl *acl;
+	struct vattr va;
+	bool orights = false;
+	int d, error;
+
+	if (kauth_cred_geteuid(cred) == 0)
 		return NFS4_OK;
 	vn_lock(vp, LK_SHARED | LK_RETRY);
-	error = VOP_ACCESS(vp, VWRITE_ACL, cred);
+	error = VOP_GETATTR(vp, &va, lwp0.l_cred);
 	VOP_UNLOCK(vp);
-	return nfsv4_errno(error);
+	if (error != 0)
+		return nfsv4_errno(error);
+	if (nfsv4_acl_get(vp, nfsv4_acl_type_all(vp), lwp0.l_cred,
+	    &acl) != NFS4_OK)
+		return write ? NFS4ERR_ACCESS : NFS4_OK;
+	d = acl_decide(acl, &va, cred, ACL_SACL_ACCESS, NULL);
+	if (d < 0 && write) {
+		d = acl_decide(acl, &va, cred, ACL_WRITE_ACL, NULL);
+		/* A perm of none goes through all, for OWNER_RIGHTS@. */
+		(void)acl_decide(acl, &va, cred, 0, &orights);
+		if (d < 0)
+			d = kauth_cred_geteuid(cred) == va.va_uid && !orights;
+	}
+	acl_free(acl);
+	return d != 0 ? NFS4_OK : NFS4ERR_ACCESS;
 }
 
 /*

@@ -200,6 +200,7 @@ chain(boot_entry_t entry, char *args, void *ssym, void *esym)
 {
 	extern char end[];
 	int l;
+	u_int magic = 0x19730224;
 
 #if !defined(HEAP_VARIABLE)
 	freeall();
@@ -214,7 +215,13 @@ chain(boot_entry_t entry, char *args, void *ssym, void *esym)
 	l += sizeof(ssym);
 	memcpy(args + l, &esym, sizeof(esym));
 	l += sizeof(esym);
-	l += sizeof(int);	/* XXX */
+	/*
+	 * And the magic number ofppc's ofwboot leaves, so that a 64-bit
+	 * kernel can tell these two pointers are 32 bits wide
+	 * (ofwoea_initppc()).
+	 */
+	memcpy(args + l, &magic, sizeof(magic));
+	l += sizeof(magic);
 
 	OF_chain((void *) RELOC, end - (char *) RELOC, entry, args, l);
 	panic("chain");

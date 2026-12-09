@@ -298,7 +298,7 @@ vaddr_t pmap_setusr (vaddr_t);
 vaddr_t pmap_unsetusr (void);
 #endif
 
-#if defined(PPC_OEA64_BRIDGE) || defined(PPC_OEA64_SLB)
+#if defined(PPC_OEA64_BRIDGE) || defined(PPC_OEA64) || defined(PPC_OEA64_SLB)
 int pmap_setup_segment0_map(int use_large_pages, ...);
 #endif
 

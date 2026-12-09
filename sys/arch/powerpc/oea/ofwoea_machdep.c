@@ -324,21 +324,19 @@ ofwoea_initppc(u_int startkernel, u_int endkernel, char *args)
  * The bridge is the optional facility of Book III 2.01, 9.1 "Bridge to
  * SLB Architecture", which lets a 64-bit processor keep using the 32-bit
  * segment registers.  Every branch below is inside "if (oeacpufeat &
- * OEACPU_64_BRIDGE)", and pmap_setup_segment0_map() exists only for the
- * bridge, so this is not for PPC_OEA64: naming the function there does
- * not even compile.
+ * OEACPU_64_BRIDGE)".
  */
-#if defined(PPC_OEA64_SLB)
+#if defined(PPC_OEA64) || defined(PPC_OEA64_SLB)
 	/*
 	 * The same 1:1 map of the first segment the bridge needs, for the
-	 * same reason: no BATs.  Unconditional here -- every processor this
-	 * kernel runs on reloads the SLB in software and none of them has
-	 * BAT registers -- where the bridge asks oeacpufeat first, because
-	 * there it is an option a 64-bit processor may or may not be using.
+	 * same reason: the kernel runs without BATs (ofppc gives every
+	 * 64-bit processor OEACPU_NOBAT).  Unconditional here, where the
+	 * bridge asks oeacpufeat first, because there it is an option a
+	 * 64-bit processor may or may not be using.
 	 */
 	pmap_setup_segment0_map(0, msgbuf_paddr, msgbuf_paddr,
 	    round_page(MSGBUFSIZE), 0x0);
-#endif /* PPC_OEA64_SLB */
+#endif /* PPC_OEA64 || PPC_OEA64_SLB */
 
 #if defined (PPC_OEA64_BRIDGE)
 #if defined (PMAC_G5)

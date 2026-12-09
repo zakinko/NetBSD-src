@@ -4457,11 +4457,13 @@ pmap_slb_cpu_hid(void)
 
 /*
  * With no BATs, the first segment has to be mapped 1:1 in the page
- * table instead.  The bridge needed this and so does the SLB
- * generation: neither has BAT registers, and the kernel is inside that
- * segment, so nothing it fetches translates until these entries exist.
+ * table instead.  The bridge needed this and so do both 64-bit
+ * generations: the kernel is inside that segment, so nothing it fetches
+ * translates until these entries exist.  The segment table generation
+ * gets the 4KB part only; the 620 has no large pages.
  */
-#if defined(PMAP_OEA64_BRIDGE) || defined(PMAP_OEA64_SLB)
+#if defined(PMAP_OEA64_BRIDGE) || defined(PMAP_OEA64) || \
+    defined(PMAP_OEA64_SLB)
 int
 pmap_setup_segment0_map(int use_large_pages, ...)
 {

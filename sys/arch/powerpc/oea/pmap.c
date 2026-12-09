@@ -1434,17 +1434,16 @@ pmap_ste_spill(struct pmap *pm, vaddr_t addr, bool isi_p)
 	 * simulator this port was tested against.
 	 */
 	/*
-	 * 12.10.1 builds the protection key as
+	 * Kp only, as pmap_slb_set() has it.  The key is
 	 *	Key <- (Kp & MSR_PR) | (Ks & ~MSR_PR)
-	 * so Ks is what the kernel is judged by, and Figure 67 gives
-	 * Key 0 read/write however the PP bits read -- PP 00, no access
-	 * under Key 1, becomes read/write.  A kernel segment therefore
-	 * needs Ks set or the page protection does nothing, which is why
-	 * the 32-bit code sets both keys on KERNEL_SR.
+	 * ("The PowerPC Architecture" (1994) 4.10.1), and Figure 79 reads
+	 * PP 10 and 11 the same under either key, which is all the kernel
+	 * enters with pmap_enter().  The two differ only for PP 00 and 01,
+	 * and PP 00 is what pmap_setup_segment0_map() maps the kernel's own
+	 * segment with: no access under Key 1, so with Ks set the processor
+	 * refused to fetch the kernel's text.
 	 */
 	ste_hi = (esid << STE_ESID_SHFT) | STE_PRKEY;
-	if (pm == pmap_kernel())
-		ste_hi |= STE_SUKEY;
 
 	PMAP_LOCK();
 	msr = pmap_interrupts_off();
@@ -1601,8 +1600,9 @@ pmap_steg_bolt(struct pmap *pm)
 		for (i = 0; i < 8; i++, ste++) {
 			if ((ste->ste_hi & STE_VALID) != 0)
 				continue;
+			/* Kp only; see pmap_ste_spill(). */
 			pmap_ste_enter(ste,
-			    (esid << STE_ESID_SHFT) | STE_SUKEY | STE_PRKEY,
+			    (esid << STE_ESID_SHFT) | STE_PRKEY,
 			    va_to_vsid(pmap_kernel(), esid << ADDR_SR_SHFT));
 			break;
 		}

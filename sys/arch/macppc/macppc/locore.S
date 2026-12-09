@@ -92,6 +92,19 @@ __start:
 	mr	%r13,%r6
 	mr	%r14,%r7
 
+#ifdef _LP64
+	/*
+	 * r1 is still the loader's.  ofwinit() and the C functions called
+	 * below keep the LR in their caller's frame at 16(r1) and may use
+	 * its parameter save area from 48(r1) (64-bit PowerPC ELF ABI
+	 * Supplement 1.9, 3.2.2).  A 32-bit ofwboot's frames are not that
+	 * shape, and the stores landed in the argument string r6 points
+	 * at.  Give them a frame of that shape below it.
+	 */
+	clrrdi	%r1,%r1,4
+	addi	%r1,%r1,-112
+#endif
+
 /* 
  * Zero SPRG0 so we can catch usage of curcpu(), which just returns SPRG0,
  * before it is set up properly. Console output uses locks now, which need
@@ -127,6 +140,7 @@ __start:
 	rldimi	%r0,%r11,63,0		/* MSR[SF] */
 	mtmsrd	%r0
 	isync
+
 #endif
 
 	bl	_C_LABEL(cpu_model_init)	/* init oeacpufeat */

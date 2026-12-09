@@ -31,7 +31,7 @@ __KERNEL_RCSID(0, "$NetBSD: dbdma.c,v 1.12 2016/07/15 21:08:27 macallan Exp $");
 
 #include <prop/proplib.h>
 
-#include <uvm/uvm_extern.h>
+#include <uvm/uvm.h>
 
 #include <machine/autoconf.h>
 #include <machine/pio.h>
@@ -42,11 +42,14 @@ dbdma_command_t	*dbdma_alloc_commands = NULL;
 void
 dbdma_start(dbdma_regmap_t *dmap, dbdma_command_t *commands)
 {
-	unsigned long addr = vtophys((vaddr_t)commands);
+	paddr_t addr = vtophys((vaddr_t)commands);
 
 	if (addr & 0xf)
 		panic("dbdma_start command structure not 16-byte aligned "
-		    "%p %#lx", commands, addr);
+		    "%p %#" PRIxPADDR, commands, addr);
+	if (addr > 0xffffffff)
+		panic("dbdma_start command structure above 4GB "
+		    "%p %#" PRIxPADDR, commands, addr);
 
 	dmap->d_intselect = 0xff;  /* Endian magic - clear out interrupts */
 	DBDMA_ST4_ENDIAN(&dmap->d_control, 
@@ -118,19 +121,46 @@ dbdma_pause(dbdma_regmap_t *dmap)
 dbdma_command_t	*
 dbdma_alloc(int size, void **fp)
 {
-	uintptr_t buf;
+	/*
+	 * dbdma_start() loads only CommandPtrLo, so the commands must be
+	 * physically contiguous below 4GB, which kmem_alloc() does not
+	 * promise on a G5 with more memory than that.
+	 */
+	vsize_t len = round_page(size);
+	struct pglist mlist;
+	struct vm_page *pg;
+	vaddr_t va, v;
 
-	buf = (uintptr_t)kmem_alloc(size + 0x0f, KM_SLEEP);
-	if (fp != NULL) {
-		*fp = (void *)buf;
+	if (uvm_pglistalloc(len, 0, 0xffffffff, PAGE_SIZE, 0, &mlist, 1, 1))
+		panic("dbdma_alloc: no memory below 4GB for %d bytes", size);
+	va = uvm_km_alloc(kernel_map, len, 0, UVM_KMF_VAONLY | UVM_KMF_WAITVA);
+	v = va;
+	TAILQ_FOREACH(pg, &mlist, pageq.queue) {
+		pmap_kenter_pa(v, VM_PAGE_TO_PHYS(pg),
+		    VM_PROT_READ | VM_PROT_WRITE, 0);
+		v += PAGE_SIZE;
 	}
-	buf = (buf + 0x0f) & ~0x0f;
+	pmap_update(pmap_kernel());
+	if (fp != NULL) {
+		*fp = (void *)va;
+	}
 
-	return (dbdma_command_t *)buf;
+	return (dbdma_command_t *)va;
 }
 
 void
 dbdma_free(void *ptr, int size)
 {
-	kmem_free(ptr, size + 0x0f);
+	vsize_t len = round_page(size);
+	vaddr_t va = (vaddr_t)ptr, v;
+	paddr_t pa;
+
+	for (v = va; v < va + len; v += PAGE_SIZE) {
+		if (!pmap_extract(pmap_kernel(), v, &pa))
+			panic("dbdma_free: %#" PRIxVADDR " not mapped", v);
+		pmap_kremove(v, PAGE_SIZE);
+		uvm_pagefree(PHYS_TO_VM_PAGE(pa));
+	}
+	pmap_update(pmap_kernel());
+	uvm_km_free(kernel_map, va, len, UVM_KMF_VAONLY);
 }

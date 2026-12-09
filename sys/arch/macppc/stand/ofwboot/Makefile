@@ -67,6 +67,7 @@ CPPFLAGS+=	-DRELOC=0x${RELOC} -DRELOC_FLATFILE=0x${RELOC_FLATFILE}
 
 LINKFLAGS=	-N -Ttext ${RELOC} -Bstatic
 LINKFLAGS+=	${LINKFLAGS_UNWIND}
+LINKFLAGS+=	${LINKFLAGS_ARCH}
 
 ### find out what to use for libkern
 KERN_AS=	library

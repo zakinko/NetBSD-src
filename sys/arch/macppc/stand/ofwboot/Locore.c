@@ -57,15 +57,6 @@ typedef uint32_t	cell_t;
 
 static int (*openfirmware)(void *);
 
-#ifdef _LP64
-/*
- * What Open Firmware hands us is a code address, but an ELF V1 call
- * through a function pointer reads the pointed-to words as an entry
- * point and a TOC.  Give it a descriptor of our own that says so.
- */
-static unsigned long openfirmware_desc[3];
-#endif
-
 /*
  * The firmware's own code address, kept apart from the pointer this
  * loader calls through: the kernel branches to what OF_chain() hands it
@@ -266,17 +257,7 @@ startup(void *vpd, int res, int (*openfirm)(void *), char *arg, int argl)
 {
 
 	openfirmware_code = openfirm;
-#ifdef _LP64
-    {
-	register unsigned long toc __asm("r2");
-
-	openfirmware_desc[0] = (unsigned long)openfirm;
-	openfirmware_desc[1] = toc;
-	openfirmware = (int (*)(void *))openfirmware_desc;
-    }
-#else
 	openfirmware = openfirm;
-#endif
 	setup();
 	main();
 	OF_exit();
@@ -719,26 +700,7 @@ OF_chain(void *virt, u_int size, boot_entry_t entry, void *arg, u_int len)
 #if 0
 	OF_release(virt, size);
 #endif
-#ifdef _LP64
-    {
-	/*
-	 * loadfile() hands back the kernel's e_entry, which is a code
-	 * address.  An ELF V1 call through a function pointer would read
-	 * the words there as an entry point and a TOC, so wrap it the same
-	 * way the firmware's own entry is wrapped.  A 32-bit loader
-	 * branches straight to e_entry, so this keeps the two widths
-	 * asking the same thing of the kernel.
-	 */
-	static unsigned long kdesc[3];
-	register unsigned long toc __asm("r2");
-
-	kdesc[0] = (unsigned long)entry;
-	kdesc[1] = toc;
-	((boot_entry_t)(void *)kdesc)(0, 0, openfirmware_code, arg, len);
-    }
-#else
 	entry(0, 0, openfirmware_code, arg, len);
-#endif
 }
 #endif
 

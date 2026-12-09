@@ -11,3 +11,10 @@ LINKFLAGS_UNWIND=	--no-ld-generated-unwind-info
 # accessors -- they don't actually dereference the resulting pointer,
 # just use it for type-checking.
 CWARNFLAGS+=		${CC_WNO_ADDRESS_OF_PACKED_MEMBER}
+
+# Open Firmware on a G5 is 32-bit and loads 32-bit ELF and XCOFF, so the
+# loaders stay 32-bit on macppc64 too, as i386/stand builds for x86_64.
+.if ${MACHINE_ARCH} == "powerpc64"
+CPPFLAGS+=		-m32
+LINKFLAGS_ARCH=		-m elf32ppc_nbsd
+.endif

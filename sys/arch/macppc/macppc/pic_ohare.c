@@ -64,10 +64,10 @@ static struct ohare_ops *setup_ohare(uint32_t, int);
 static void setup_ohare2(uint32_t, int);
 static inline void ohare_read_events(struct ohare_ops *);
 
-#define INT_STATE_REG	((uint32_t)pic->pic_cookie + 0x20)
-#define INT_ENABLE_REG	((uint32_t)pic->pic_cookie + 0x24)
-#define INT_CLEAR_REG	((uint32_t)pic->pic_cookie + 0x28)
-#define INT_LEVEL_REG	((uint32_t)pic->pic_cookie + 0x2c)
+#define INT_STATE_REG	((uintptr_t)pic->pic_cookie + 0x20)
+#define INT_ENABLE_REG	((uintptr_t)pic->pic_cookie + 0x24)
+#define INT_CLEAR_REG	((uintptr_t)pic->pic_cookie + 0x28)
+#define INT_LEVEL_REG	((uintptr_t)pic->pic_cookie + 0x2c)
 
 int init_ohare(void)
 {

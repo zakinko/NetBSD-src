@@ -230,8 +230,8 @@ md_setup_trampoline(volatile struct cpu_hatch_data *h, struct cpu_info *ci)
 {
 #ifdef OPENPIC
 	if ((openpic_base != NULL) || have_u3_ht()) {
-		uint32_t kl_base = (uint32_t)oea_mapiodev(0x80000000, 0x1000);
-		uint32_t gpio = kl_base + 0x5c;	/* XXX */
+		uintptr_t kl_base = (uintptr_t)oea_mapiodev(0x80000000, 0x1000);
+		uintptr_t gpio = kl_base + 0x5c;	/* XXX */
 		u_int node, off;
 		char cpupath[32];
 

@@ -62,14 +62,14 @@ struct heathrow_ops {
 static struct heathrow_ops *setup_heathrow(uint32_t);
 static inline void heathrow_read_events(struct heathrow_ops *);
 
-#define INT_STATE_REG_H		((uint32_t)pic->pic_cookie + 0x10)
-#define INT_ENABLE_REG_H	((uint32_t)pic->pic_cookie + 0x14)
-#define INT_CLEAR_REG_H		((uint32_t)pic->pic_cookie + 0x18)
-#define INT_LEVEL_REG_H		((uint32_t)pic->pic_cookie + 0x1c)
-#define INT_STATE_REG_L		((uint32_t)pic->pic_cookie + 0x20)
-#define INT_ENABLE_REG_L	((uint32_t)pic->pic_cookie + 0x24)
-#define INT_CLEAR_REG_L		((uint32_t)pic->pic_cookie + 0x28)
-#define INT_LEVEL_REG_L		((uint32_t)pic->pic_cookie + 0x2c)
+#define INT_STATE_REG_H		((uintptr_t)pic->pic_cookie + 0x10)
+#define INT_ENABLE_REG_H	((uintptr_t)pic->pic_cookie + 0x14)
+#define INT_CLEAR_REG_H		((uintptr_t)pic->pic_cookie + 0x18)
+#define INT_LEVEL_REG_H		((uintptr_t)pic->pic_cookie + 0x1c)
+#define INT_STATE_REG_L		((uintptr_t)pic->pic_cookie + 0x20)
+#define INT_ENABLE_REG_L	((uintptr_t)pic->pic_cookie + 0x24)
+#define INT_CLEAR_REG_L		((uintptr_t)pic->pic_cookie + 0x28)
+#define INT_LEVEL_REG_L		((uintptr_t)pic->pic_cookie + 0x2c)
 
 static const char *compat[] = {
 	"heathrow",

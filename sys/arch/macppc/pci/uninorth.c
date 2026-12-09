@@ -86,7 +86,8 @@ uninorth_attach(device_t parent, device_t self, void *aux)
 	struct confargs *ca = aux;
 	struct pcibus_attach_args pba;
 	int len, child, node = ca->ca_node;
-	uint32_t reg[2], busrange[2];
+	uint32_t reg[2], busrange[2], base;
+	int acells;
 	char compat[32];
 	int ver;
 	struct ranges {
@@ -110,6 +111,17 @@ uninorth_attach(device_t parent, device_t self, void *aux)
 	/* UniNorth address */
 	if (OF_getprop(node, "reg", reg, sizeof(reg)) < 8)
 		return;
+	/*
+	 * The address is the parent's #address-cells wide (IEEE 1275,
+	 * "reg"), and only its last cell is used: Apple's U3 firmware
+	 * gives two, the 32-bit machines' and qemu's OpenBIOS one.  The u3
+	 * case read reg[1] whatever the width, which under OpenBIOS is the
+	 * size, so no configuration cycle reached a device.
+	 */
+	if (OF_getprop(OF_parent(node), "#address-cells", &acells,
+	    sizeof(acells)) != sizeof(acells) || acells < 1 || acells > 2)
+		acells = 1;
+	base = reg[acells - 1];
 
 	/* PCI bus number */
 	if (OF_getprop(node, "bus-range", busrange, sizeof(busrange)) != 8)
@@ -170,13 +182,13 @@ uninorth_attach(device_t parent, device_t self, void *aux)
 	pc->pc_memt = &sc->sc_memt;
 
 	if (ver < 3) {
-		pc->pc_addr = oea_mapiodev(reg[0] + 0x800000, 4);
-		pc->pc_data = oea_mapiodev(reg[0] + 0xc00000, 8);
+		pc->pc_addr = oea_mapiodev(base + 0x800000, 4);
+		pc->pc_data = oea_mapiodev(base + 0xc00000, 8);
 		pc->pc_conf_read = uninorth_conf_read;
 		pc->pc_conf_write = uninorth_conf_write;
 	} else {
-		pc->pc_addr = oea_mapiodev(reg[1] + 0x800000, 4);
-		pc->pc_data = oea_mapiodev(reg[1] + 0xc00000, 8);
+		pc->pc_addr = oea_mapiodev(base + 0x800000, 4);
+		pc->pc_data = oea_mapiodev(base + 0xc00000, 8);
 		pc->pc_conf_read = uninorth_conf_read_v3;
 		pc->pc_conf_write = uninorth_conf_write_v3;
 	}

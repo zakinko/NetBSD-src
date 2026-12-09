@@ -243,10 +243,10 @@ if v is not None:
               ACE4_READ_EXT_ATTRS | ACE4_WRITE_EXT_ATTRS | ACE4_SACL_ACCESS)
         t('ODDMB not returned', items[1], (0, 0))
         t('STOREUA not returned', items[2], (0, 0))
-        t('TSUPP ALLOW and DENY', words(pool, items[3]), [[3]])
-        t('WINSA A4A_WINPOB, A4PT_ATEND', words(pool, items[4]), [[3, 0]])
+        t('TSUPP ALLOW and DENY', words(pool, items[3]), [3])
+        t('WINSA A4A_WINPOB, A4PT_ATEND', words(pool, items[4]), [3, 0])
         t('ASLIM', words(pool, items[5]),
-          [[124, 124, 2 + 254 * 36, 0, 0, 0, 124, 124, 2 + 254 * 36, 0]])
+          [124, 124, 2 + 254 * 36, 0, 0, 0, 124, 124, 2 + 254 * 36, 0])
     t('SETATTR of a read-only attribute', put(root, F, {CHOICE: v}),
       NFS4ERR_INVAL)
     r = root.compound([op.putfh(F), op.verify({CHOICE: v})])

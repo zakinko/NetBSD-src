@@ -84,9 +84,10 @@
 #ifdef _LP64
 #define	OFW_LR		16
 #define	OFW_FRAME	112
-#define	OFW_TFRAME	128
+#define	OFW_TFRAME	288
 #define	OFW_TMSR	112
 #define	OFW_TSDR1	120
+#define	OFW_TGPR	128	/* r2, r13-r31: 20 doublewords */
 #define	OFW_STKTOP	48
 #else
 #define	OFW_LR		4
@@ -197,6 +198,37 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 	 * [SP+0 saved SP]
 	 */
 	stptru	%r1,-OFW_TFRAME(%r1)
+
+#ifdef _LP64
+	/*
+	 * A 32-bit firmware keeps the registers it must preserve as 32-bit
+	 * code does, and their high halves came back zero: on mac99's
+	 * OpenBIOS mainbus_attach()'s self, in r25 across an OF_finddevice(),
+	 * lost its PMAP_DMAP_BASE.  Keep all 64 bits of the ones the kernel
+	 * expects back, and r2, the TOC, which the 32-bit ABI leaves to the
+	 * system.
+	 */
+	std	%r2,OFW_TGPR+0(%r1)
+	std	%r13,OFW_TGPR+8(%r1)
+	std	%r14,OFW_TGPR+16(%r1)
+	std	%r15,OFW_TGPR+24(%r1)
+	std	%r16,OFW_TGPR+32(%r1)
+	std	%r17,OFW_TGPR+40(%r1)
+	std	%r18,OFW_TGPR+48(%r1)
+	std	%r19,OFW_TGPR+56(%r1)
+	std	%r20,OFW_TGPR+64(%r1)
+	std	%r21,OFW_TGPR+72(%r1)
+	std	%r22,OFW_TGPR+80(%r1)
+	std	%r23,OFW_TGPR+88(%r1)
+	std	%r24,OFW_TGPR+96(%r1)
+	std	%r25,OFW_TGPR+104(%r1)
+	std	%r26,OFW_TGPR+112(%r1)
+	std	%r27,OFW_TGPR+120(%r1)
+	std	%r28,OFW_TGPR+128(%r1)
+	std	%r29,OFW_TGPR+136(%r1)
+	std	%r30,OFW_TGPR+144(%r1)
+	std	%r31,OFW_TGPR+152(%r1)
+#endif
 
 #ifdef FIRMWORKSBUGS
 	lis	%r4,ofwreal_incharge@ha
@@ -439,6 +471,28 @@ ENTRY_NOPROFILE(openfirmware_trampoline)
 #endif
 	isync
 4:	
+#ifdef _LP64
+	ld	%r2,OFW_TGPR+0(%r1)
+	ld	%r13,OFW_TGPR+8(%r1)
+	ld	%r14,OFW_TGPR+16(%r1)
+	ld	%r15,OFW_TGPR+24(%r1)
+	ld	%r16,OFW_TGPR+32(%r1)
+	ld	%r17,OFW_TGPR+40(%r1)
+	ld	%r18,OFW_TGPR+48(%r1)
+	ld	%r19,OFW_TGPR+56(%r1)
+	ld	%r20,OFW_TGPR+64(%r1)
+	ld	%r21,OFW_TGPR+72(%r1)
+	ld	%r22,OFW_TGPR+80(%r1)
+	ld	%r23,OFW_TGPR+88(%r1)
+	ld	%r24,OFW_TGPR+96(%r1)
+	ld	%r25,OFW_TGPR+104(%r1)
+	ld	%r26,OFW_TGPR+112(%r1)
+	ld	%r27,OFW_TGPR+120(%r1)
+	ld	%r28,OFW_TGPR+128(%r1)
+	ld	%r29,OFW_TGPR+136(%r1)
+	ld	%r30,OFW_TGPR+144(%r1)
+	ld	%r31,OFW_TGPR+152(%r1)
+#endif
 	addi	%r1,%r1,OFW_TFRAME	/* pop stack frame and save area */
 	ldptr	%r0,OFW_LR(%r1)		/* return address */
 	mtlr	%r0

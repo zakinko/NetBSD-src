@@ -3653,6 +3653,15 @@ pmap_extract(pmap_t pm, vaddr_t va, paddr_t *pap)
 #endif /* PPC_OEA */
 	}
 #endif /* !PMAP_OEA64 */
+#if defined(PMAP_OEA64)
+	/* Segment 0 is entered 1:1 with no pvo, as below. */
+	if (pm == pmap_kernel() && (va >> ADDR_SR_SHFT) == 0) {
+		if (pap)
+			*pap = va;
+		PMAP_UNLOCK();
+		return true;
+	}
+#endif
 #if defined(PMAP_OEA64_SLB)
 	/*
 	 * pmap_setup_segment0_map() enters the direct map straight into
@@ -5380,11 +5389,9 @@ pmap_bootstrap2(void)
 	 * groups of eight entries (12.4.1.2).  ASR bits 0:51 are its real
 	 * address and bit 63 asks the processor to search it.
 	 *
-	 * The allocations above test that they landed below
-	 * PMAP_DIRECT_MAPPED_LEN.  There is no such test here because
-	 * here it cannot fail: oea/pmap.h defines that constant only for
-	 * the 32-bit segment register cases, and powerpc/pmap.h then
-	 * supplies (~0UL), so on OEA64 every address is below it.
+	 * The fault handler writes it with translation off and on, so it
+	 * has to be in segment 0, below PMAP_DIRECT_MAPPED_LEN, like the
+	 * allocations above.
 	 */
 	cpu_info[0].ci_steg =
 	    (void *)(uintptr_t)pmap_boot_find_memory(PAGE_SIZE, PAGE_SIZE, 0);
@@ -5400,6 +5407,9 @@ pmap_bootstrap2(void)
 		panic("pmap_bootstrap: segment table at %p is an interrupt "
 		    "vector page", cpu_info[0].ci_steg);
 	}
+	if ((uintptr_t)cpu_info[0].ci_steg + PAGE_SIZE > PMAP_DIRECT_MAPPED_LEN)
+		panic("pmap_bootstrap: segment table at %p is not direct-mapped",
+		    cpu_info[0].ci_steg);
 	memset(cpu_info[0].ci_steg, 0, PAGE_SIZE);
 
 	/*

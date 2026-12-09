@@ -130,6 +130,15 @@ __BEGIN_DECLS
 #define	PMAP_DIRECT_MAPPED_SR	(MIN(USER_SR, KERNEL_SR) - 1)
 #define	PMAP_DIRECT_MAPPED_LEN \
     ((vaddr_t)SEGMENT_LENGTH * (PMAP_DIRECT_MAPPED_SR + 1))
+#elif defined(PPC_OEA64)
+/*
+ * Segment 0, which pmap_setup_segment0_map() maps 1:1 in 4KB pages; the
+ * 620 has no larger page to map more with.  Pool pages, the page table
+ * and the pvos come from below it (VM_FREELIST_DIRECT_MAPPED).  Left
+ * undefined it was ~0UL, and pmap_pvo_find_va() panicked on uvm's "not
+ * mapped yet" question for any kernel address, as below.
+ */
+#define	PMAP_DIRECT_MAPPED_LEN	SEGMENT_LENGTH
 #elif defined(PPC_OEA64_SLB)
 /*
  * Only segment 0 is mapped 1:1, as with segment registers.  The SLB is

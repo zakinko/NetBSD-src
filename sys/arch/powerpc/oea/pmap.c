@@ -822,7 +822,7 @@ tlbia(void)
 	SYNC();
 }
 
-#if defined(PMAP_OEA64_SLB)
+#if defined(PMAP_OEA64) || defined(PMAP_OEA64_SLB)
 /*
  * VSID_MAKE keeps SR_KEY_LEN bits of the segment number, which was all
  * of it with sixteen segment registers.  An LP64 effective address has
@@ -844,6 +844,12 @@ tlbia(void)
  * below VM_MAXUSER_ADDRESS, and one more for the top of the address
  * space, where the kernel's own segments are.  The direct map starts at
  * 0 and so takes the low half.
+ *
+ * The segment table generation has the same 36-bit ESID and an 80-bit
+ * virtual address, a 52-bit VSID ("The PowerPC Architecture" (1994),
+ * 4.4.1), and aliased the same way: kernel_map at VM_MIN_KERNEL_ADDRESS
+ * reached segment 0's 1:1 map, and pool structures were written over
+ * the interrupt vectors.  The same 37 bits fit there and are used for it.
  */
 #define	VSID_SLB_ESID_BITS	20
 #define	VSID_SLB_ESIDS		((register_t)1 << VSID_SLB_ESID_BITS)
@@ -885,7 +891,7 @@ va_to_vsid(const struct pmap *pm, vaddr_t addr)
 	 * pmap contains a different SR value at any given moment (e.g.
 	 * kernel pmap on a 601 that is using I/O segments).
 	 */
-#if defined(PMAP_OEA64_SLB)
+#if defined(PMAP_OEA64) || defined(PMAP_OEA64_SLB)
 	const register_t esid = addr >> ADDR_SR_SHFT;
 
 	/*

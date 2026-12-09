@@ -1404,8 +1404,9 @@ pmap_ste_remove(volatile struct ste *ste)
 /*
  * Segment table spill handler.
  *
- * A segment table miss raises an ISI, or a DSI with DSISR_NOTFOUND set,
- * and leaves it to us to enter the segment.  The groups the hardware will
+ * A segment table miss raises an ISI with SRR1 bit 42 set, or a DSI with
+ * DSISR bit 10 (DSISR_SEGMENT), and leaves it to us to enter the segment
+ * ("The PowerPC Architecture" (1994) 5.5.3 and 5.5.4).  The groups the hardware will
  * search, and the order an entry may be written in, are fixed by the
  * architecture; see 12.4.1.3 and 12.12.2 of "PowerPC Architecture"
  * (First Edition, May 1993).  Which entry to sacrifice when both groups

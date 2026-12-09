@@ -159,8 +159,12 @@ trap(struct trapframe *tf)
 		}
 
 #ifdef PPC_OEA64
-		if ((tf->tf_dsisr & DSISR_NOTFOUND) &&
-		    vm_map_pmap(map)->pm_ste_evictions > 0 &&
+		/*
+		 * A segment table miss is DSISR bit 10, not bit 1, and the
+		 * first one in a segment comes before anything has been
+		 * evicted from it ("The PowerPC Architecture" (1994) 5.5.3).
+		 */
+		if ((tf->tf_dsisr & DSISR_SEGMENT) &&
 		    pmap_ste_spill(vm_map_pmap(map), trunc_page(va), false))
 			return;
 #endif
@@ -234,8 +238,8 @@ trap(struct trapframe *tf)
 		 */
 		map = &p->p_vmspace->vm_map;
 #ifdef PPC_OEA64
-		if ((tf->tf_dsisr & DSISR_NOTFOUND) &&
-		    vm_map_pmap(map)->pm_ste_evictions > 0 &&
+		/* DSISR bit 10, as above. */
+		if ((tf->tf_dsisr & DSISR_SEGMENT) &&
 		    pmap_ste_spill(vm_map_pmap(map), trunc_page(tf->tf_dar),
 				   false)) {
 			break;
@@ -312,7 +316,11 @@ vm_signal:
 		 */
 		map = &p->p_vmspace->vm_map;
 #ifdef PPC_OEA64
-		if (vm_map_pmap(map)->pm_ste_evictions > 0 &&
+		/*
+		 * For an ISI the miss is SRR1 bit 42, which sits where DSISR
+		 * bit 10 does in the low word (1994, 5.5.4).
+		 */
+		if ((tf->tf_srr1 & DSISR_SEGMENT) &&
 		    pmap_ste_spill(vm_map_pmap(map), trunc_page(tf->tf_srr0),
 				   true)) {
 			break;

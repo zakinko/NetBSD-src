@@ -155,6 +155,15 @@ struct cpu_info {
 	 */
 	struct pmap *ci_slbpm;
 #endif
+#if defined(PPC_OEA64)
+	/*
+	 * This processor's segment table, whose pmap's segments it holds
+	 * besides the kernel's, and where pmap_ste_spill() next evicts.
+	 */
+	struct steg *ci_steg;
+	struct pmap *ci_stegpm;
+	unsigned int ci_ste_next;
+#endif
 
 	register_t ci_savearea[CPUSAVE_SIZE];
 #if defined(PPC_BOOKE) || \

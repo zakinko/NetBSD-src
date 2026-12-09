@@ -70,7 +70,6 @@ struct pmap {
 	unsigned int pm_evictions;		/* pvo's not in page table */
 
 #ifdef PPC_OEA64
-	unsigned int pm_ste_evictions;
 #endif
 };
 
@@ -210,6 +209,11 @@ void pmap_slb_cpu_hid(void);
  */
 int pmap_slb_fault(pmap_t, vaddr_t);
 void pmap_setusr_refresh(void);
+#endif
+#if defined(PPC_OEA64)
+void pmap_setusr_refresh(void);
+register_t pmap_steg_cpu_init(struct cpu_info *);
+void pmap_steg_create(pmap_t);
 #endif
 int pmap_ste_spill(pmap_t, vaddr_t, bool);
 void pmap_pinit(pmap_t);

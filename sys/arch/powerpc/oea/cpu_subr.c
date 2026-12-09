@@ -1713,10 +1713,14 @@ cpu_spinup(device_t self, struct cpu_info *ci)
 		__asm ("mfsrin %0,%1" : "=r"(h->hatch_sr[i]) :
 		       "r"(i << ADDR_SR_SHFT));
 	}
+#if defined(PPC_OEA64)
+	h->hatch_asr = pmap_steg_cpu_init(ci);
+#else
 	if (oeacpufeat & OEACPU_64)
 		h->hatch_asr = mfspr(SPR_ASR);
 	else
 		h->hatch_asr = 0;
+#endif
 #endif /* PPC_OEA64_SLB */
 
 #if defined(PPC_OEA) || defined(PPC_OEA64_BRIDGE)

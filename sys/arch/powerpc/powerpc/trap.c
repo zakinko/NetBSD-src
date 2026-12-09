@@ -165,7 +165,8 @@ trap(struct trapframe *tf)
 		 * evicted from it ("The PowerPC Architecture" (1994) 5.5.3).
 		 */
 		if ((tf->tf_dsisr & DSISR_SEGMENT) &&
-		    pmap_ste_spill(vm_map_pmap(map), trunc_page(va), false))
+		    pmap_ste_spill(vm_map_pmap(map), trunc_page(tf->tf_dar),
+		    false))
 			return;
 #endif
 		if ((tf->tf_dsisr & DSISR_NOTFOUND) &&
@@ -192,7 +193,7 @@ trap(struct trapframe *tf)
 				 */
 				if (rv == 0)
 					uvm_grow(p, trunc_page(va));
-#ifdef PPC_OEA64_SLB
+#if defined(PPC_OEA64) || defined(PPC_OEA64_SLB)
 				/* The window may have gone while we slept. */
 				if (rv == 0)
 					pmap_setusr_refresh();
@@ -301,6 +302,13 @@ vm_signal:
 
 	case EXC_ISI:
 		ci->ci_ev_kisi.ev_count++;
+#ifdef PPC_OEA64
+		/* A module's text is outside the bolted segments. */
+		if ((tf->tf_srr1 & DSISR_SEGMENT) &&
+		    pmap_ste_spill(pmap_kernel(), trunc_page(tf->tf_srr0),
+		    true))
+			return;
+#endif
 
 		printf("trap: kernel ISI by %#lx (SRR1 %#lx), lr: %#lx\n",
 		    tf->tf_srr0, tf->tf_srr1, tf->tf_lr);

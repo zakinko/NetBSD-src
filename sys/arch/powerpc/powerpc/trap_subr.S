@@ -101,21 +101,12 @@
 
 #if defined(PPC_OEA64)
 /*
- * User segment table is loaded through a pointer to the current pmap.
+ * Nothing to load: each processor keeps its own segment table in the
+ * ASR, holding the kernel's segments and the current address space's
+ * (see pmap_steg_activate()).
  */
-#define RESTORE_USER_SRS(t0,t1)						\
-	GET_CPUINFO(t0);						\
-	ldptr	t0,CI_CURPM(t0);					\
-	ldreg	t0,PM_STEG(t0);						\
-	mtasr	t0
-
-/*
- * Kernel segment table is loaded directly from kernel_pmap_
- */
-#define RESTORE_KERN_SRS(t0,t1)						\
-	lis	t0,_C_LABEL(kernel_pmap_)@ha;				\
-	ldreg	t0,_C_LABEL(kernel_pmap_)+PM_STEG@l(t0);		\
-	mtasr	t0
+#define RESTORE_USER_SRS(t0,t1)
+#define RESTORE_KERN_SRS(t0,t1)
 
 #elif defined(PPC_OEA64_SLB)
 

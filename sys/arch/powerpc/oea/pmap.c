@@ -1340,15 +1340,43 @@ pmap_pte_insert(int ptegidx, struct pte *pvo_pt)
 	((register_t)((vaddr_t)USER_ADDR >> ADDR_SR_SHFT) << STE_ESID_SHFT)
 
 /*
- * The kernel's segments have to be in whichever table is current, since
- * cpu_switchto() changes the ASR with the kernel running and the next
- * instruction fetch has to be translated.  With segment registers this
- * does not arise: cpu_switchto() reloads only USER_SR (locore_subr.S,
- * the single mtsr in SWITCHFRAME_RESTORE's caller), so the segment the
- * kernel runs in survives the switch untouched.
+ * Each processor has a segment table of its own, and its ASR points at
+ * it from pmap_bootstrap() or cpu_hatch() on.  Nothing moves the ASR
+ * after that but openfirmware(), for the length of a call.  The table
+ * is to this generation what the SLB shadow is to the next: a cache of
+ * the segments this processor is using, which pmap_activate() empties
+ * of the address space being left and pmap_ste_spill() refills on a
+ * miss, entering each segment with the VSID of the pmap it belongs to.
  *
- * pmap_bootstrap() works out how far up they go once it has taken the
- * memory it needs.
+ * With a table per pmap the ASR was loaded by cpu_switchto() and again
+ * on every trap, and which table was current depended on how the
+ * processor had got there.  The copy window went into the user's table
+ * while traps ran on the kernel's, two LWPs of one process on two
+ * processors shared the one window entry in it, and a kernel segment
+ * spilled into the kernel's table was missing from the user's that
+ * cpu_switchto() had loaded, so a load there read whatever the stale
+ * translation found.
+ *
+ * The kernel's segments are the same in every address space, and are
+ * kept in every table: pmap_ste_spill() enters one in all of them at
+ * once, and neither pmap_steg_flush() nor an eviction removes one.  A
+ * miss on a kernel segment is taken by the DSI vector, which saves
+ * state on the kernel stack it interrupted; were the segment of that
+ * stack missing -- after a switch to an LWP whose stack this processor
+ * had not touched, or after its entry was evicted -- the handler's own
+ * stores would miss again and the processor never got out.  Only the
+ * user segments are this processor's own.
+ *
+ * Who holds which table is the operating system's business.  The
+ * architecture describes the table and its search, not how many there
+ * are or whose they are.
+ */
+
+/*
+ * The kernel's own segments, up to the end of the tables the miss
+ * handler walks, are entered in every table as it is made, so that no
+ * miss is taken in the code that handles one.  pmap_bootstrap() works
+ * out how far up they go once it has taken the memory it needs.
  */
 static register_t pmap_steg_bolted;
 
@@ -1364,16 +1392,46 @@ pmap_ste_bolted_p(volatile struct ste *ste)
 }
 
 /*
+ * A segment every table keeps: the bolted ones, and everything from
+ * VM_MIN_KERNEL_ADDRESS up.  The window sits just below that and is a
+ * user segment's VSID, so it is not one of them.
+ */
+static bool
+pmap_ste_kernel_p(volatile struct ste *ste)
+{
+	const register_t esid = (ste->ste_hi & STE_ESID) >> STE_ESID_SHFT;
+
+	return esid <= pmap_steg_bolted ||
+	    esid >= (VM_MIN_KERNEL_ADDRESS >> ADDR_SR_SHFT);
+}
+
+/*
  * The primary group is selected by the low five bits of the ESID and
  * the secondary by their complement (12.4.1.3).
  */
 static volatile struct ste *
-pmap_steg(struct pmap *pm, register_t esid, unsigned int group)
+pmap_steg(struct steg *table, register_t esid, unsigned int group)
 {
 	const unsigned int idx =
 	    (group == 0 ? esid : ~esid) & STE_ESID_MASK;
 
-	return &pm->pm_steg_table[idx].st[0];
+	return &table[idx].st[0];
+}
+
+/*
+ * The copy window's entry is the last of its primary group, and nothing
+ * else is put there: a miss taken during a copy cannot then choose it
+ * and pull the window out from under the copy.  SLB_WINDOW, for the
+ * same reason, in the generation after.
+ */
+#define	STE_WINDOW_SLOT	7
+
+static volatile struct ste *
+pmap_ste_window(struct steg *table)
+{
+
+	return pmap_steg(table, USER_WINDOW_ESID >> STE_ESID_SHFT, 0) +
+	    STE_WINDOW_SLOT;
 }
 
 /*
@@ -1408,37 +1466,144 @@ pmap_ste_remove(volatile struct ste *ste)
 }
 
 /*
+ * Map the user segment the pcb names at the window.  This is the one
+ * entry whose VSID does not belong to the ESID it carries.  Any other
+ * entry for the window's ESID goes first -- a miss on the window while
+ * it was down could have entered it like any segment -- because the
+ * Segment Table search stops at the first STE that matches (1994,
+ * 4.4.1), and two would leave it to the order of the group which one
+ * translates.
+ */
+static void
+pmap_ste_window_enter(struct steg *table, struct pcb *pcb)
+{
+	volatile struct ste * const win = pmap_ste_window(table);
+	volatile struct ste *ste;
+	unsigned int group, i;
+
+	for (group = 0; group < 2; group++) {
+		ste = pmap_steg(table, USER_WINDOW_ESID >> STE_ESID_SHFT,
+		    group);
+		for (i = 0; i < 8; i++, ste++) {
+			if ((ste->ste_hi & STE_VALID) != 0 &&
+			    (ste->ste_hi & STE_ESID) == USER_WINDOW_ESID)
+				pmap_ste_remove(ste);
+		}
+	}
+	pmap_ste_enter(win, USER_WINDOW_ESID | STE_PRKEY,
+	    va_to_vsid(pcb->pcb_pm, pcb->pcb_umapsr << ADDR_SR_SHFT));
+}
+
+static void
+pmap_ste_window_remove(struct steg *table)
+{
+	volatile struct ste * const win = pmap_ste_window(table);
+
+	if ((win->ste_hi & STE_VALID) != 0)
+		pmap_ste_remove(win);
+}
+
+/*
+ * Enter (esid, vsid) in table.  Primary group first, then secondary; an
+ * invalid entry in either can just be filled in (12.12.2.1).  When both
+ * groups are full one entry has to go, and it is a user segment's:
+ * never the window, which a copy may be using, nor a kernel segment
+ * (see above).  Rotating on a count gives each a turn without any state
+ * of its own.
+ */
+static void
+pmap_ste_insert(struct steg *table, register_t esid, register_t ste_hi,
+    register_t vsid)
+{
+	volatile struct ste * const win = pmap_ste_window(table);
+	volatile struct ste *ste;
+	unsigned int group, i;
+
+	/*
+	 * Another processor's miss on a kernel segment may have entered it
+	 * here while this one waited for the lock.  The search stops at the
+	 * first match (1994, 4.4.1), so a second copy would only take a slot.
+	 */
+	for (group = 0; group < 2; group++) {
+		ste = pmap_steg(table, esid, group);
+		for (i = 0; i < 8; i++, ste++)
+			if (ste != win && (ste->ste_hi & STE_VALID) != 0 &&
+			    (ste->ste_hi & STE_ESID) == (ste_hi & STE_ESID))
+				return;
+	}
+
+	for (group = 0; group < 2; group++) {
+		ste = pmap_steg(table, esid, group);
+		for (i = 0; i < 8; i++, ste++) {
+			if (ste == win || (ste->ste_hi & STE_VALID) != 0)
+				continue;
+			pmap_ste_enter(ste, ste_hi, vsid);
+			return;
+		}
+	}
+
+	for (i = 0; i < 16; i++) {
+		const unsigned int slot = (curcpu()->ci_ste_next + i) & 0xf;
+
+		ste = pmap_steg(table, esid, slot >> 3) + (slot & 7);
+		if (ste != win && !pmap_ste_kernel_p(ste))
+			break;
+	}
+	if (i == 16)
+		panic("pmap_ste_spill: both groups for ESID %#lx are "
+		    "kernel segments", (unsigned long)esid);
+	curcpu()->ci_ste_next++;
+
+	pmap_ste_remove(ste);
+	pmap_ste_enter(ste, ste_hi, vsid);
+}
+
+/*
  * Segment table spill handler.
  *
  * A segment table miss raises an ISI with SRR1 bit 42 set, or a DSI with
  * DSISR bit 10 (DSISR_SEGMENT), and leaves it to us to enter the segment
- * ("The PowerPC Architecture" (1994) 5.5.3 and 5.5.4).  The groups the hardware will
- * search, and the order an entry may be written in, are fixed by the
- * architecture; see 12.4.1.3 and 12.12.2 of "PowerPC Architecture"
- * (First Edition, May 1993).  Which entry to sacrifice when both groups
- * are full is not -- the First Edition says nothing about replacing an
- * entry -- and is chosen here.
+ * ("The PowerPC Architecture" (1994) 5.5.3 and 5.5.4).  The groups the
+ * hardware will search, and the order an entry may be written in, are
+ * fixed by the architecture; see 12.4.1.3 and 12.12.2 of "PowerPC
+ * Architecture" (First Edition, May 1993).  Which entry to sacrifice
+ * when both groups are full is not -- the First Edition says nothing
+ * about replacing an entry -- and is chosen here.
+ *
+ * pm gives the VSID.  A user segment goes into this processor's table,
+ * a kernel segment into every processor's.
  */
 int
 pmap_ste_spill(struct pmap *pm, vaddr_t addr, bool isi_p)
 {
-	volatile struct ste *ste;
+	struct cpu_info *ci;
+	CPU_INFO_ITERATOR cii;
 	register_t esid, vsid, ste_hi, msr;
-	unsigned int group, i;
 	int done = 0;
 
 	esid = addr >> ADDR_SR_SHFT;
+
+	PMAP_LOCK();
+	msr = pmap_interrupts_off();
+
+	if ((esid << STE_ESID_SHFT) == USER_WINDOW_ESID) {
+		/*
+		 * The window, missing because a switch or an eviction took
+		 * it while a copy was using it.  Put it back from the pcb;
+		 * with no copy in progress there is nothing the kernel may
+		 * reach at this address, and the fault stands.
+		 */
+		struct pcb * const pcb = curpcb;
+
+		if (pcb->pcb_kmapsr != 0) {
+			pmap_ste_window_enter(curcpu()->ci_steg, pcb);
+			done = 1;
+		}
+		goto out;
+	}
+
 	vsid = va_to_vsid(pm, addr);
 
-	/*
-	 * Figure 53 gives an STE V, T, Ks and Kp and says the rest is
-	 * reserved, so there is no no-execute here to set: a segment
-	 * table machine leaves execute permission to the page.  The
-	 * tree defines STE_NOEXEC at bit 60, which is where the later
-	 * SLB entry puts N, but the First Edition does not, and psim
-	 * reading it that way is not a second source -- it is the
-	 * simulator this port was tested against.
-	 */
 	/*
 	 * Kp only, as pmap_slb_set() has it.  The key is
 	 *	Key <- (Kp & MSR_PR) | (Ks & ~MSR_PR)
@@ -1449,50 +1614,24 @@ pmap_ste_spill(struct pmap *pm, vaddr_t addr, bool isi_p)
 	 * segment with: no access under Key 1, so with Ks set the processor
 	 * refused to fetch the kernel's text.
 	 */
+	/*
+	 * Figure 53 gives an STE V, T, Ks and Kp and says the rest is
+	 * reserved, so there is no no-execute here to set: a segment
+	 * table machine leaves execute permission to the page.  The
+	 * tree defines STE_NOEXEC at bit 60, which is where the later
+	 * SLB entry puts N, but the First Edition does not, and psim
+	 * reading it that way is not a second source -- it is the
+	 * simulator this port was tested against.
+	 */
 	ste_hi = (esid << STE_ESID_SHFT) | STE_PRKEY;
 
-	PMAP_LOCK();
-	msr = pmap_interrupts_off();
-
-	/*
-	 * Primary group first, then secondary.  An invalid entry in
-	 * either can just be filled in (12.12.2.1).
-	 */
-	for (group = 0; group < 2; group++) {
-		ste = pmap_steg(pm, esid, group);
-		for (i = 0; i < 8; i++, ste++) {
-			if ((ste->ste_hi & STE_VALID) != 0)
-				continue;
-
-			pmap_ste_enter(ste, ste_hi, vsid);
-			done = 1;
-			goto out;
-		}
-	}
-
-	/*
-	 * Both groups are full, so one entry has to go.  Rotating on the
-	 * eviction count gives each of the sixteen a turn without any
-	 * state of its own; skip the kernel's first segment, since the
-	 * code doing the evicting may well be running in it.
-	 */
-	for (i = 0; i < 16; i++) {
-		const unsigned int slot = (pm->pm_ste_evictions + i) & 0xf;
-
-		ste = pmap_steg(pm, esid, slot >> 3) + (slot & 7);
-		if ((ste->ste_hi & STE_ESID) == USER_WINDOW_ESID)
-			continue;	/* copyin() is using it */
-		if (pmap_ste_bolted_p(ste))
-			continue;	/* the kernel is running in it */
-		break;
-	}
-	if (i == 16)
-		panic("pmap_ste_spill: both groups for ESID %#lx are "
-		    "spoken for", (unsigned long)esid);
-	pm->pm_ste_evictions++;
-
-	pmap_ste_remove(ste);
-	pmap_ste_enter(ste, ste_hi, vsid);
+	if (pm == pmap_kernel()) {
+		for (CPU_INFO_FOREACH(cii, ci))
+			if (ci->ci_steg != NULL)
+				pmap_ste_insert(ci->ci_steg, esid, ste_hi,
+				    vsid);
+	} else
+		pmap_ste_insert(curcpu()->ci_steg, esid, ste_hi, vsid);
 	done = 1;
 
  out:
@@ -1501,60 +1640,30 @@ pmap_ste_spill(struct pmap *pm, vaddr_t addr, bool isi_p)
 
 	return done;
 }
+
 /*
  * Map the segment holding uva where the kernel can reach it, for
  * copyin() and copyout().  Reaching another address space this way is
  * the operating system's business; the architecture describes no such
  * window.  With segment registers one of them is reserved for it; here
- * the window is a segment of its own, and the entry that maps it goes
- * into the table like any other -- except that pmap_ste_spill() leaves
- * it alone while it is in use.
+ * the window is an entry of its own in this processor's table, which
+ * pmap_activate() puts back after a switch and pmap_ste_spill() after
+ * anything else took it.
  */
 vaddr_t
 pmap_setusr(vaddr_t uva)
 {
 	struct pcb * const pcb = curpcb;
-	struct pmap * const pm = pcb->pcb_pm;
-	volatile struct ste *ste;
 	register_t msr;
-	unsigned int group, i;
 
 	KASSERT(pcb->pcb_kmapsr == 0);
 
 	PMAP_LOCK();
 	msr = pmap_interrupts_off();
 
-	for (group = 0; group < 2; group++) {
-		ste = pmap_steg(pm, USER_WINDOW_ESID >> STE_ESID_SHFT, group);
-		for (i = 0; i < 8; i++, ste++) {
-			if ((ste->ste_hi & STE_VALID) != 0)
-				continue;
-			pmap_ste_enter(ste,
-			    USER_WINDOW_ESID | STE_PRKEY,
-			    va_to_vsid(pm, uva));
-			goto found;
-		}
-	}
-	/*
-	 * Both groups are full, so one entry has to go; whatever it was
-	 * will be entered again by the next segment fault on it.  Not
-	 * the kernel's own, though -- we are running in it.
-	 */
-	ste = pmap_steg(pm, USER_WINDOW_ESID >> STE_ESID_SHFT, 0);
-	for (i = 0; i < 8; i++, ste++) {
-		if (!pmap_ste_bolted_p(ste))
-			break;
-	}
-	if (i == 8)
-		panic("pmap_setusr: the window's group is all bolted");
-	pmap_ste_remove(ste);
-	pmap_ste_enter(ste, USER_WINDOW_ESID | STE_PRKEY,
-	    va_to_vsid(pm, uva));
-	pm->pm_ste_evictions++;
-
- found:
 	pcb->pcb_kmapsr = (vaddr_t)USER_ADDR >> ADDR_SR_SHFT;
 	pcb->pcb_umapsr = uva >> ADDR_SR_SHFT;
+	pmap_ste_window_enter(curcpu()->ci_steg, pcb);
 
 	pmap_interrupts_restore(msr);
 	PMAP_UNLOCK();
@@ -1566,25 +1675,12 @@ vaddr_t
 pmap_unsetusr(void)
 {
 	struct pcb * const pcb = curpcb;
-	struct pmap * const pm = pcb->pcb_pm;
-	volatile struct ste *ste;
 	register_t msr;
-	unsigned int group, i;
 
 	PMAP_LOCK();
 	msr = pmap_interrupts_off();
 
-	for (group = 0; group < 2; group++) {
-		ste = pmap_steg(pm, USER_WINDOW_ESID >> STE_ESID_SHFT, group);
-		for (i = 0; i < 8; i++, ste++) {
-			if ((ste->ste_hi & STE_VALID) == 0 ||
-			    (ste->ste_hi & STE_ESID) != USER_WINDOW_ESID)
-				continue;
-			pmap_ste_remove(ste);
-			goto done;
-		}
-	}
- done:
+	pmap_ste_window_remove(curcpu()->ci_steg);
 	pcb->pcb_kmapsr = 0;
 	pcb->pcb_umapsr = 0;
 
@@ -1594,17 +1690,40 @@ pmap_unsetusr(void)
 	return 0;
 }
 
-static void
-pmap_steg_bolt(struct pmap *pm)
+/*
+ * After uvm_fault() in a copy: the fault may have slept, and the window
+ * gone with the switch.  pmap_ste_spill() puts it back on the next miss
+ * as well; this saves the miss, as pmap_setusr_refresh() does for the
+ * SLB.
+ */
+void
+pmap_setusr_refresh(void)
 {
+	struct pcb * const pcb = curpcb;
+	register_t msr;
+
+	if (pcb->pcb_kmapsr == 0)
+		return;
+
+	PMAP_LOCK();
+	msr = pmap_interrupts_off();
+	pmap_ste_window_enter(curcpu()->ci_steg, pcb);
+	pmap_interrupts_restore(msr);
+	PMAP_UNLOCK();
+}
+
+static void
+pmap_steg_bolt(struct steg *table)
+{
+	volatile struct ste * const win = pmap_ste_window(table);
 	register_t esid;
 
 	for (esid = 0; esid <= pmap_steg_bolted; esid++) {
-		volatile struct ste *ste = pmap_steg(pm, esid, 0);
+		volatile struct ste *ste = pmap_steg(table, esid, 0);
 		unsigned int i;
 
 		for (i = 0; i < 8; i++, ste++) {
-			if ((ste->ste_hi & STE_VALID) != 0)
+			if (ste == win || (ste->ste_hi & STE_VALID) != 0)
 				continue;
 			/* Kp only; see pmap_ste_spill(). */
 			pmap_ste_enter(ste,
@@ -1616,6 +1735,122 @@ pmap_steg_bolt(struct pmap *pm)
 			panic("pmap_steg_bolt: primary group for ESID %#lx "
 			    "is full", (unsigned long)esid);
 	}
+}
+
+/*
+ * A table with the kernel's bolted segments in it and nothing else.
+ * pmap_pool_alloc() takes a page from the direct mapped freelist, so
+ * what it returns is also the real address the ASR wants; that
+ * freelist starts above the vector pages 12.4.1.1 keeps the table off.
+ */
+static struct steg *
+pmap_steg_new(void)
+{
+	struct steg * const table = pmap_pool_alloc(NULL, PR_WAITOK);
+
+	memset(table, 0, PAGE_SIZE);
+	pmap_steg_bolt(table);
+	return table;
+}
+
+/*
+ * The table cpu_hatch() loads into a secondary processor's ASR, with
+ * every kernel segment the boot processor's has: this one has never
+ * missed on any of them, and the first switch to an LWP whose stack is
+ * in one must not be its first miss there.  pmap_ste_spill() keeps them
+ * in step from here on.
+ */
+register_t
+pmap_steg_cpu_init(struct cpu_info *ci)
+{
+	struct steg * const table = pmap_steg_new();
+	struct steg * const boot = cpu_info[0].ci_steg;
+	register_t msr;
+	unsigned int i, j;
+
+	PMAP_LOCK();
+	msr = pmap_interrupts_off();
+	for (i = 0; i < PAGE_SIZE / sizeof(struct steg); i++) {
+		for (j = 0; j < 8; j++) {
+			volatile struct ste * const ste = &boot[i].st[j];
+
+			if ((ste->ste_hi & STE_VALID) == 0 ||
+			    pmap_ste_bolted_p(ste) || !pmap_ste_kernel_p(ste))
+				continue;
+			pmap_ste_insert(table,
+			    (ste->ste_hi & STE_ESID) >> STE_ESID_SHFT,
+			    ste->ste_hi & ~STE_VALID,
+			    ste->ste_lo >> STE_VSID_SHFT);
+		}
+	}
+	ci->ci_steg = table;
+	pmap_interrupts_restore(msr);
+	PMAP_UNLOCK();
+
+	return (uintptr_t)table | 1;	/* ASR[63]: search it */
+}
+
+/*
+ * A table of an address space's own, for openfirmware() to load for the
+ * length of a call.  Only ofw_pmap has one.
+ */
+void
+pmap_steg_create(struct pmap *pm)
+{
+
+	pm->pm_steg_table = pmap_steg_new();
+}
+
+/*
+ * Empty this processor's table of the user segments, the window among
+ * them, as cpu_switchto() empties the SLB in the generation after; the
+ * kernel's stay (see above).  12.12.2.3
+ * has each entry's valid bit cleared and the entry flushed from the
+ * SLB; one slbia after them all flushes every one.
+ */
+static void
+pmap_steg_flush(struct steg *table)
+{
+	unsigned int i, j;
+
+	for (i = 0; i < PAGE_SIZE / sizeof(struct steg); i++) {
+		for (j = 0; j < 8; j++) {
+			volatile struct ste * const ste = &table[i].st[j];
+
+			if ((ste->ste_hi & STE_VALID) == 0 ||
+			    pmap_ste_kernel_p(ste))
+				continue;
+			ste->ste_hi &= ~STE_VALID;
+		}
+	}
+	SYNC();
+	__asm volatile("slbia; sync; isync" ::: "memory");
+}
+
+/*
+ * The address space l runs in becomes this processor's.  Its segments
+ * come back through misses; the window, if l is in the middle of a
+ * copy, is put back here.
+ */
+static void
+pmap_steg_activate(struct lwp *l)
+{
+	struct pcb * const pcb = lwp_getpcb(l);
+	struct pmap * const pm = pcb->pcb_pm;
+	struct cpu_info *ci;
+	register_t msr;
+
+	msr = pmap_interrupts_off();
+	ci = curcpu();
+	if (pm != pmap_kernel() && pm != ci->ci_stegpm) {
+		pmap_steg_flush(ci->ci_steg);
+		ci->ci_stegpm = pm;
+	}
+	if (pcb->pcb_kmapsr != 0)
+		pmap_ste_window_enter(ci->ci_steg, pcb);
+	else
+		pmap_ste_window_remove(ci->ci_steg);
+	pmap_interrupts_restore(msr);
 }
 #endif /* PMAP_OEA64 */
 
@@ -2357,10 +2592,6 @@ pmap_pinit(pmap_t pm)
 	register_t entropy = MFTB();
 	register_t mask;
 	int i;
-#if defined(PMAP_OEA64)
-	/* PR_WAITOK can sleep, which the pmap lock does not allow. */
-	void * const steg = pmap_pool_alloc(NULL, PR_WAITOK);
-#endif
 
 	/*
 	 * Allocate some segment registers for this pmap.
@@ -2401,16 +2632,6 @@ pmap_pinit(pmap_t pm)
 		hash &= PTE_VSID >> PTE_VSID_SHFT;
 		pmap_vsid_bitmap[n] |= mask;
 		pm->pm_vsid = hash;
-#if defined(PMAP_OEA64)
-		/*
-		 * pmap_pool_alloc() takes a page from the direct mapped
-		 * freelist, so what it returns is also the real address
-		 * the ASR wants.
-		 */
-		pm->pm_steg_table = steg;
-		memset(pm->pm_steg_table, 0, PAGE_SIZE);
-		pmap_steg_bolt(pm);
-#endif
 #if defined (PMAP_OEA) || defined (PMAP_OEA64_BRIDGE)
 		for (i = 0; i < 16; i++)
 			pm->pm_sr[i] = VSID_MAKE(i, hash) | SR_PRKEY |
@@ -2472,11 +2693,25 @@ pmap_release(pmap_t pm)
 
 	KASSERT(pmap_vsid_bitmap[idx] & mask);
 	pmap_vsid_bitmap[idx] &= ~mask;
-#if defined(PMAP_OEA64)
-	pmap_pool_free(NULL, pm->pm_steg_table);
-	pm->pm_steg_table = NULL;
-#endif
 	PMAP_UNLOCK();
+#if defined(PMAP_OEA64)
+	if (pm->pm_steg_table != NULL) {
+		pmap_pool_free(NULL, pm->pm_steg_table);
+		pm->pm_steg_table = NULL;
+	}
+	/*
+	 * A processor whose table still holds this pmap's segments must
+	 * not take a new pmap at the same address for it.
+	 */
+	{
+		struct cpu_info *ci;
+		CPU_INFO_ITERATOR cii;
+
+		for (CPU_INFO_FOREACH(cii, ci))
+			if (ci->ci_stegpm == pm)
+				ci->ci_stegpm = NULL;
+	}
+#endif
 }
 
 /*
@@ -3700,6 +3935,8 @@ pmap_activate(struct lwp *l)
 		 * space touches fault back in.
 		 */
 		pmap_slb_switch();
+#elif defined(PMAP_OEA64)
+		pmap_steg_activate(l);
 #endif
 	}
 }
@@ -5149,21 +5386,21 @@ pmap_bootstrap2(void)
 	 * the 32-bit segment register cases, and powerpc/pmap.h then
 	 * supplies (~0UL), so on OEA64 every address is below it.
 	 */
-	pmap_kernel()->pm_steg_table =
+	cpu_info[0].ci_steg =
 	    (void *)(uintptr_t)pmap_boot_find_memory(PAGE_SIZE, PAGE_SIZE, 0);
 	/*
 	 * 12.4.1.1: the table may not be at 0, 0x1000 or 0x2000, which
 	 * hold interrupt vectors.  pmap_boot_find_memory() takes from
 	 * the bottom of memory and has no reason to avoid them.
 	 */
-	switch ((uintptr_t)pmap_kernel()->pm_steg_table) {
+	switch ((uintptr_t)cpu_info[0].ci_steg) {
 	case 0:
 	case 0x1000:
 	case 0x2000:
 		panic("pmap_bootstrap: segment table at %p is an interrupt "
-		    "vector page", pmap_kernel()->pm_steg_table);
+		    "vector page", cpu_info[0].ci_steg);
 	}
-	memset(pmap_kernel()->pm_steg_table, 0, PAGE_SIZE);
+	memset(cpu_info[0].ci_steg, 0, PAGE_SIZE);
 
 	/*
 	 * Everything the segment fault handler needs before it can take a
@@ -5182,18 +5419,18 @@ pmap_bootstrap2(void)
 	    (uintptr_t)pmap_steg_bolted)
 		pmap_steg_bolted = (uintptr_t)pmap_pvo_table +
 		    pmap_pteg_cnt * sizeof(pmap_pvo_table[0]);
-	if ((uintptr_t)pmap_kernel()->pm_steg_table + PAGE_SIZE >
+	if ((uintptr_t)cpu_info[0].ci_steg + PAGE_SIZE >
 	    (uintptr_t)pmap_steg_bolted)
-		pmap_steg_bolted = (uintptr_t)pmap_kernel()->pm_steg_table +
+		pmap_steg_bolted = (uintptr_t)cpu_info[0].ci_steg +
 		    PAGE_SIZE;
 	pmap_steg_bolted = (pmap_steg_bolted - 1) >> ADDR_SR_SHFT;
 
-	pmap_steg_bolt(pmap_kernel());
+	pmap_steg_bolt(cpu_info[0].ci_steg);
 
 	__asm volatile("sync; mtspr %0,%1; isync"
 	    :
 	    : "n"(SPR_ASR),
-	      "r"((uintptr_t)pmap_kernel()->pm_steg_table | 1)
+	      "r"((uintptr_t)cpu_info[0].ci_steg | 1)
 	    : "memory");
 #endif
 

@@ -507,6 +507,9 @@ restore_ofmap(void)
 	int i;
 
 	pmap_pinit(&ofw_pmap);
+#if defined(PPC_OEA64)
+	pmap_steg_create(&ofw_pmap);
+#endif
 
 #ifndef _LP64
 	ofw_pmap.pm_sr[0] = KERNELN_SEGMENT(0)|SR_PRKEY;

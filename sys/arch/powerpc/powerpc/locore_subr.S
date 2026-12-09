@@ -252,23 +252,6 @@ ENTRY(cpu_switchto)
 	stptr	%r4,CI_CURPCB(%r7)	/* using a new pcb */
 	ldptr	%r3,PCB_PM(%r4)
 	stptr	%r3,CI_CURPM(%r7)	/* and maybe a new pmap */
-#if defined(PPC_OEA64)
-	/*
-	 * Book III 2.01, 9.1.1: ASR bits 0:51 hold the real address of
-	 * the segment table and bit 63 asks for it to be searched.  The
-	 * SLB is a non-coherent cache of the table it is leaving, so it
-	 * goes; Appendix L requires that the instructions after the
-	 * mtspr translate the same either way, which is what the bolted
-	 * entries in every table are for.
-	 */
-	ldptr	%r0,PM_STEG(%r3)	/* and its segment table */
-	ori	%r0,%r0,1		/* ASR[63]: search it */
-	sync
-	mtspr	SPR_ASR,%r0
-	slbia				/* the SLB caches the old table */
-	sync
-	isync
-#endif
 #if defined(PPC_OEA64_SLB)
 	/*
 	 * Nothing to reload: the next address space's segments come back

@@ -80,8 +80,10 @@ def name(st):
     return st
 def t(what, got, want):
     global fails
-    if not isinstance(want, list) or (want and isinstance(want[0], tuple)) or \
-       (not want and isinstance(got, list)):
+    # A list of statuses is any of them; any other list is the one value.
+    if not isinstance(want, list) or not want or \
+       not all(isinstance(w, int) and not isinstance(w, bool) for w in want) \
+       or isinstance(got, list):
         want = [want]
     ok = got in want
     print('%s %s: got %s, want %s' % ('ok    ' if ok else 'FAILED', what,
@@ -105,6 +107,8 @@ root = session(b'root', 0, 0, [])
 m1 = session(b'm1', 2001, 100, [3000])
 m2 = session(b'm2', 2002, 100, [3000])
 ZERO = stateid4(0, b'\0' * 12)
+# RFC 8881 s18.16.3: pynfs answers no recall, so none are taken.
+WANT_NO_DELEG = 0x0400
 
 ALLOW, DENY = ACE4_ACCESS_ALLOWED_ACE_TYPE, ACE4_ACCESS_DENIED_ACE_TYPE
 AUDIT = ACE4_SYSTEM_AUDIT_ACE_TYPE
@@ -139,7 +143,7 @@ def mkfile(p, mode=0o666, s=None, data=b''):
     s = s or root
     attrs = {FATTR4_MODE: mode} if mode is not None else {}
     r = s.compound(use_obj(p[:-1]) + [op.open(0,
-        OPEN4_SHARE_ACCESS_BOTH, OPEN4_SHARE_DENY_NONE,
+        OPEN4_SHARE_ACCESS_BOTH | WANT_NO_DELEG, OPEN4_SHARE_DENY_NONE,
         open_owner4(0, b'd6' + stamp),
         openflag4(OPEN4_CREATE, createhow4(GUARDED4, attrs)),
         open_claim4(CLAIM_NULL, p[-1])), op.getfh()])
@@ -395,32 +399,37 @@ t('read back', [e.access_mask for e in get(root, F, FATTR4_ACL)
   if e.who == b'2001'], [x.access_mask])
 t('WRITE_RETENTION is not stored', setacl(root, F,
   [ace(b'2001', ACE4_WRITE_RETENTION)] + OPEN_EVERY), NFS4ERR_ATTRNOTSUPP)
-# Extended attributes on the server, as nobody (32767).
+# Extended attributes on the server, as a local user d6u (2005); not
+# nobody, whose uid the ZFS SPL takes for "no such user" (UID_NOBODY).
+srv('useradd -u 2005 -g 100 d6u 2>/dev/null; true')
 fp = '/' + b'/'.join(base[0:] + [b'r6']).decode()
 srv('setextattr user d6 v %s' % fp)
 def asnobody(cmd):
-    return srv("su -m nobody -c '%s'" % cmd)[0]
+    rc, out = srv("su -m d6u -c '%s'" % cmd)
+    if out:
+        print('       d6u: %s' % out)
+    return rc
 setx(F, [ace(b'EVERYONE@', RD)])
 chmod(F, 0o644)
 setx(F, [ace(b'EVERYONE@', RD)])
-t('nobody, nothing named: reads as the mode lets it',
+t('d6u, nothing named: reads as the mode lets it',
   asnobody('getextattr -q user d6 %s' % fp), 0)
-t('nobody, nothing named: no write as the mode',
+t('d6u, nothing named: no write as the mode',
   asnobody('setextattr user d6 w %s' % fp) != 0, True)
-setx(F, [ace(b'32767', ACE4_READ_EXT_ATTRS, 0, DENY),
-         ace(b'32767', ACE4_WRITE_EXT_ATTRS), ace(b'EVERYONE@', RD)])
-t('nobody denied READ_EXT_ATTRS', asnobody('getextattr -q user d6 %s' % fp)
+setx(F, [ace(b'2005', ACE4_READ_EXT_ATTRS, 0, DENY),
+         ace(b'2005', ACE4_WRITE_EXT_ATTRS), ace(b'EVERYONE@', RD)])
+t('d6u denied READ_EXT_ATTRS', asnobody('getextattr -q user d6 %s' % fp)
   != 0, True)
-t('nobody allowed WRITE_EXT_ATTRS', asnobody('setextattr user d6 w %s'
+t('d6u allowed WRITE_EXT_ATTRS', asnobody('setextattr user d6 w %s'
   % fp), 0)
-t('nobody still reads the data', asnobody('cat %s >/dev/null' % fp), 0)
+t('d6u still reads the data', asnobody('cat %s >/dev/null' % fp), 0)
 
 print('=== R8: APPEND_DATA alone, judged at each WRITE (8.3.6, 12.3)')
 F = mkfile(base + [b'r8'], 0o600, data=b'0123456789')
 setx(F, [ace(b'2001', ACE4_READ_DATA | ACE4_APPEND_DATA |
          ACE4_READ_ATTRIBUTES), ace(b'OWNER@', ALL)])
 r = m1.compound(use_obj(base + [b'r8'])[:-1] + [op.open(0,
-    OPEN4_SHARE_ACCESS_WRITE, OPEN4_SHARE_DENY_NONE,
+    OPEN4_SHARE_ACCESS_WRITE | WANT_NO_DELEG, OPEN4_SHARE_DENY_NONE,
     open_owner4(0, b'd6m1' + stamp), openflag4(OPEN4_NOCREATE),
     open_claim4(CLAIM_NULL, b'r8'))])
 t('OPEN for write by one who may append', r.status, NFS4_OK)
@@ -475,7 +484,8 @@ setx(D, [ace(b'CREATOR_OWNER@', RW | ACE4_WRITE_ACL, FD | IO),
 t('kept as given', [(e.who, e.flag) for e in truth(D)][:2],
   [(b'CREATOR_OWNER@', FD | IO), (b'CREATOR_GROUP@', FD | IO)])
 def r15(s, kind, attrs):
-    p = base + [b'r15', b'%s-%s' % (kind, b'm' if s is m1 else b'r')]
+    p = base + [b'r15', b'%s-%s' % (kind, b'n' if attrs is None else
+                                    b'%o' % attrs)]
     if kind == b'f':
         o = mkfile(p, attrs, s)
     else:

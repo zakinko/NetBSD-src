@@ -134,12 +134,20 @@ uninorth_attach(device_t parent, device_t self, void *aux)
 
 	/* XXX enable gmac ethernet */
 	for (child = OF_child(node); child; child = OF_peer(child)) {
-		volatile int *gmac_gbclock_en = (void *)0xf8000020;
+		volatile int *gmac_gbclock_en;
 
 		memset(compat, 0, sizeof(compat));
 		OF_getprop(child, "compatible", compat, sizeof(compat));
-		if (strcmp(compat, "gmac") == 0)
+		if (strcmp(compat, "gmac") == 0) {
+			/*
+			 * Mapped like the configuration registers below.
+			 * The address was used as it stood, which only the
+			 * 32-bit kernel's BATs reach; an LP64 kernel has
+			 * none and took a DSI here.
+			 */
+			gmac_gbclock_en = oea_mapiodev(0xf8000020, 4);
 			*gmac_gbclock_en |= 0x02;
+		}
 	}
 
 	sc->sc_iot.pbs_flags = _BUS_SPACE_LITTLE_ENDIAN|_BUS_SPACE_IO_TYPE;

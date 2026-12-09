@@ -526,6 +526,15 @@ oea_init(void (*handler)(void))
 	 */
 	cpu_psluserset |= PSL_SF;
 	cpu_pslusermask |= PSL_SF;
+	/*
+	 * On the 620 an exception takes SF from ISF (MPC620UM Table 4-5),
+	 * which locore sets for the kernel; a process left without it
+	 * brought the kernel back in 32-bit mode on its first trap.
+	 */
+	if (cpuvers == MPC620) {
+		cpu_psluserset |= PSL_ISF;
+		cpu_pslusermask |= PSL_ISF;
+	}
 #endif
 
 	/*

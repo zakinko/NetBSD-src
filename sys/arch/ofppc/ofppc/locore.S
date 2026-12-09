@@ -129,6 +129,20 @@ __start:
 	mfmsr	%r0
 	li	%r11,1
 	rldimi	%r0,%r11,63,0		/* MSR[SF] */
+	/*
+	 * The 620 does not set SF on an exception, as the architecture has
+	 * it, but copies ISF there (MPC620UM Table 4-3 and Table 4-5), and
+	 * ISF is clear after a hard reset.  Without it every exception ran
+	 * its handler in 32-bit mode, and the first one in a kernel
+	 * address read the page of the same low word in segment 0.  ISF is
+	 * bit 2, "optional to OEA" and reserved elsewhere, so only here.
+	 */
+	mfpvr	%r12
+	srwi	%r12,%r12,16
+	cmplwi	%r12,MPC620
+	bne	1f
+	rldimi	%r0,%r11,61,2		/* MSR[ISF] */
+1:
 	mtmsrd	%r0
 	isync
 #endif

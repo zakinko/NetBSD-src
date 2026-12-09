@@ -45,6 +45,7 @@
  */
 #ifdef _LP64
 #define	PSL_SF		0x8000000000000000UL /* 64-bit mode (Book III-S 2.07, 3.2.1) */
+#define	PSL_ISF		0x2000000000000000UL /* 620: SF on exception (MPC620UM Table 4-3) */
 #endif
 #define	PSL_VEC		0x02000000	/* ..6. AltiVec vector unit available */
 #define	PSL_SPV		0x02000000	/* B... (e500) SPE enable */

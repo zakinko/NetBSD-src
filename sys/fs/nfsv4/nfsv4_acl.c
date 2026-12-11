@@ -190,6 +190,97 @@ nfsv4_extwho(const struct nfsv4_compound *c, int exflags)
 	    (c->c_client->cl_caps & CC4_EXTWHO) == CC4_EXTWHO);
 }
 
+/*
+ * The r, w and x bits of *modep from the ACL of vp, as
+ * draft-ietf-nfsv4-acls-update-06 10.5 computes them, for a client that
+ * said CC4_MODE_FROM_ACL.  Where vp has no NFSv4 ACL *modep stays.
+ *
+ * 10.5 counts "OWNER@, @GROUP, and EVERYONE@" for the owner's bits.  Read
+ * as written, GROUP@ would give the owner the group's rights, the case
+ * 10.5 is there to get right; OWNER@ and EVERYONE@ are counted.  ALLOW of
+ * named users and groups is not (10.5 leaves it to the server).  What r,
+ * w and x stand for is nfsv4_choice_put()'s needed.
+ */
+struct mode105 {
+	uint32_t	m_allowed, m_denied;
+};
+
+static void
+mode105_add(struct mode105 *m, uint32_t mask, bool allow)
+{
+	uint32_t ov;
+
+	if (allow) {
+		mask &= ~(m->m_denied & mask);
+		m->m_allowed |= mask;
+	} else {
+		ov = m->m_allowed & mask;
+		m->m_allowed &= ~ov;
+		m->m_denied |= mask & ~ov;
+	}
+}
+
+void
+nfsv4_mode_from_acl(struct vnode *vp, mode_t *modep)
+{
+	/* positive and negative, by ACL tag, for owner, group, other */
+	static const struct {
+		acl_tag_t pos[2], neg[2];
+	} set[3] = {
+		{ { ACL_USER_OBJ, ACL_EVERYONE }, { 0, 0 } },
+		{ { ACL_GROUP_OBJ, ACL_EVERYONE }, { ACL_USER_OBJ, 0 } },
+		{ { ACL_EVERYONE, 0 }, { ACL_USER_OBJ, ACL_GROUP_OBJ } },
+	};
+	static const uint32_t need[3] = {
+		ACL_READ_DATA, ACL_WRITE_DATA, ACL_EXECUTE,
+	};
+	struct acl *acl;
+	struct mode105 m;
+	const struct acl_entry *ae;
+	mode_t mode;
+	u_int s, i, k;
+	int error;
+	bool allow, pos;
+
+	acl = acl_alloc(KM_SLEEP);
+	vn_lock(vp, LK_SHARED | LK_RETRY);
+	error = VOP_GETACL(vp, ACL_TYPE_NFS4, acl, NOCRED);
+	VOP_UNLOCK(vp);
+	if (error != 0) {
+		acl_free(acl);
+		return;
+	}
+	mode = *modep & ~(mode_t)0777;
+	for (s = 0; s < 3; s++) {
+		m.m_allowed = m.m_denied = 0;
+		for (i = 0; i < acl->acl_cnt; i++) {
+			ae = &acl->acl_entry[i];
+			if ((ae->ae_flags & ACL_ENTRY_INHERIT_ONLY) != 0)
+				continue;
+			if (ae->ae_entry_type == ACL_ENTRY_TYPE_ALLOW)
+				allow = true;
+			else if (ae->ae_entry_type == ACL_ENTRY_TYPE_DENY)
+				allow = false;
+			else
+				continue;
+			if (ae->ae_tag == set[s].pos[0] ||
+			    ae->ae_tag == set[s].pos[1])
+				pos = true;
+			else if (ae->ae_tag == set[s].neg[0] ||
+			    ae->ae_tag == set[s].neg[1])
+				pos = false;
+			else
+				continue;
+			if (pos || !allow)
+				mode105_add(&m, ae->ae_perm, allow);
+		}
+		for (k = 0; k < 3; k++)
+			if ((m.m_allowed & ~m.m_denied & need[k]) == need[k])
+				mode |= (0400 >> k) >> (3 * s);
+	}
+	acl_free(acl);
+	*modep = mode;
+}
 
 /*
  * The type the acl and the dacl are read as for this request: every ACE

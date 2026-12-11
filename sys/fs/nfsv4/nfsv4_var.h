@@ -330,6 +330,7 @@ extern int nfsv4_excl_inherit;
 extern int nfsv4_create_mode_mask;
 extern uint32_t nfsv4_exchid_extwho;
 extern int nfsv4_client_caps;
+void	nfsv4_mode_from_acl(struct vnode *, mode_t *);
 extern int nfsv4_acl_choice;
 extern int nfsv4_acl_choice_attr;
 extern int nfsv4_create_acl_asgiven;

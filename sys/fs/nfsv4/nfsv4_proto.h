@@ -253,7 +253,7 @@
 #define	NFSV4_OPX_CLIENT_CAPS	(NFSV4_OP_RECLAIM_COMPLETE + 1)
 #define	CC4_OWNER_RIGHTS	0	/* OWNER_RIGHTS@ in the acl and dacl */
 #define	CC4_CREATOR_WHO		1	/* CREATOR_OWNER@, CREATOR_GROUP@ */
-#define	CC4_MODE_FROM_ACL	2	/* defined only; never answered */
+#define	CC4_MODE_FROM_ACL	2	/* mode by draft-06 10.5 */
 #define	CC4_OWNER_CHMOD		3	/* defined only; never answered */
 #define	CC4_AUDIT_ALARM		4	/* defined only; never answered */
 #define	CC4_EXTWHO	((1U << CC4_OWNER_RIGHTS) | (1U << CC4_CREATOR_WHO))

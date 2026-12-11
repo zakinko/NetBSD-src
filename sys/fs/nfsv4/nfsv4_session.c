@@ -1002,7 +1002,7 @@ nfsv4_op_client_caps(struct nfsv4_compound *c, union nfsv4_args *a)
 	uint32_t want, caps;
 
 	want = bm->bm_n > 0 ? bm->bm_w[0] : 0;
-	caps = 0;
+	caps = want & (1U << CC4_MODE_FROM_ACL);
 	if ((want & CC4_EXTWHO) == CC4_EXTWHO)
 		caps |= CC4_EXTWHO;
 	mutex_enter(&nfsv4_state_lock);

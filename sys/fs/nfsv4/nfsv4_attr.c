@@ -798,6 +798,11 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 					return nfsv4_errno(error);
 			}
 		}
+		/* CLIENT_CAPS: the mode of draft-06 10.5 for who asked */
+		if ((m & BIT(FATTR4_MODE)) != 0 && cf->cf_attr == 0 &&
+		    c->c_minor != 0 && c->c_client != NULL &&
+		    (c->c_client->cl_caps & (1U << CC4_MODE_FROM_ACL)) != 0)
+			nfsv4_mode_from_acl(vp, &va.va_mode);
 		/* s10.4.3 */
 		if (c->c_ov.ao_valid) {
 			va.va_size = c->c_ov.ao_size;

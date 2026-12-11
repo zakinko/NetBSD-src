@@ -448,6 +448,33 @@ jobs:
         continue-on-error: true
         timeout-minutes: 25
         run: sh ci/nfsv4/exid-freebsd-new-host.sh "$PWD/out"
+      # A server restart under the Linux client, and the FreeBSD client:
+      # the everyday operations, locks, and the same restart.
+      - name: The Linux client across a restart of the server
+        if: contains(needs.build.outputs.tests, ' clients ')
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          VERS=4.1 sh ci/nfsv4/client-restart.sh "$PWD/out"
+          VERS=4.0 sh ci/nfsv4/client-restart.sh "$PWD/out"
+      - name: A FreeBSD VM, as the client of the everyday operations
+        if: contains(needs.build.outputs.tests, ' clients ')
+        continue-on-error: true
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '15.1'
+          copyback: false
+          sync: no
+          run: uname -a
+      - name: The FreeBSD client
+        if: contains(needs.build.outputs.tests, ' clients ')
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          ssh -f -N -o ExitOnForwardFailure=yes -R 2049:127.0.0.1:2049 freebsd
+          sleep 2
+          sh ci/nfsv4/client-freebsd.sh "$PWD/out" 1
+          sh ci/nfsv4/client-freebsd.sh "$PWD/out" 0
       - name: Owners
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' owner '))
         run: |
@@ -550,6 +577,7 @@ jobs:
             out/summary.txt
             out/ctime-*.txt
             out/linux-client-*.txt
+            out/client-*.txt
             out/ownerrights-*.txt
             out/t41.txt
             out/t41b.txt

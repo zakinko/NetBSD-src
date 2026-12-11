@@ -11,6 +11,10 @@ LOG=$OUT/client-restart-$VERS.txt
 X=/export/pynfs
 m=/mnt/nfsv4restart
 fails=0
+locks() {
+	awk -v m=" $m " 'index($0, "device ") == 1 { on = index($0, m) != 0 }
+	    on && $1 == "LOCK:" { print $2; exit }' /proc/self/mountstats
+}
 t() {
 	echo "\$ $*"
 	if timeout 300 "$@"; then echo "ok"; else echo "FAILED ($?)"; fails=$((fails + 1)); fi
@@ -41,11 +45,16 @@ fcntl.lockf(f,fcntl.LOCK_UN,10,0)
 	t test -e "$OUT/rs.locked"
 	echo '$ the probe, before the restart: refused'
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/rangetry $X/rs/a'"
+	l0=$(locks)
 	echo '$ restart of the server'
 	ssh netbsd 'sh /var/tmp/nfsv4/restart.sh'
-	# The client reclaims at its next call; this one goes to the server.
+	# The client finds the restart on its own schedule (a 4.0 client at
+	# its next RENEW); wait for its LOCK count to grow, the reclaim.
 	t stat "$m/rs/a"
-	sleep 5
+	i=0; while [ "$(locks)" = "$l0" ] && [ $i -lt 150 ]; do
+		cat "$m/rs/a" >/dev/null 2>&1; sleep 2; i=$((i+1)); done
+	echo "LOCK calls before $l0 after $(locks), after $((i * 2))s"
+	t test "$(locks)" -gt "$l0"
 	echo '$ a lock on the server side on the bytes the client holds'
 	if ssh netbsd "/var/tmp/nfsv4/rangetry $X/rs/a"; then
 		echo 'FAILED: the server granted it: the lock was not reclaimed'

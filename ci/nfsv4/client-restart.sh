@@ -7,7 +7,7 @@
 # there.  client-restart.sh OUT, VERS=4.0 or 4.1.
 OUT=$1
 VERS=${VERS:-4.1}
-LOG=$OUT/client-restart-$VERS.txt
+LOG=$OUT/client-restart-$VERS${LOCAL:+-local}.txt
 X=/export/pynfs
 m=/mnt/nfsv4restart
 fails=0
@@ -48,6 +48,14 @@ fcntl.lockf(f,fcntl.LOCK_UN,10,0)
 	l0=$(locks)
 	echo '$ restart of the server'
 	ssh netbsd 'sh /var/tmp/nfsv4/restart.sh'
+	if [ -n "${LOCAL:-}" ]; then
+		# In the grace period, before the client has reclaimed: a
+		# process on the server takes the range and holds it for a while.
+		echo '$ a process on the server takes the range in the grace period'
+		ssh netbsd "/var/tmp/nfsv4/rangetry $X/rs/a 40; echo local rc \$?" &
+		lh=$!
+		sleep 3
+	fi
 	# The client finds the restart on its own schedule (a 4.0 client at
 	# its next RENEW); wait for its LOCK count to grow, the reclaim.
 	t stat "$m/rs/a"
@@ -62,6 +70,7 @@ fcntl.lockf(f,fcntl.LOCK_UN,10,0)
 	else
 		echo ok
 	fi
+	[ -n "${LOCAL:-}" ] && wait $lh
 	touch "$OUT/rs.go"
 	wait $h; echo "holder exit $?"
 	cat "$OUT/rs.holder"

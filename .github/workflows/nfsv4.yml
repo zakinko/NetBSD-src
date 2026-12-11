@@ -342,7 +342,7 @@ jobs:
           cp ci/nfsv4/draft06.py ci/nfsv4/emptyacl.py "$HOME/pynfs/nfs4.1/"
           (cd "$HOME/pynfs/nfs4.1" && timeout 600 python3 ./draft06.py /tank) 2>&1 | tee out/ownerrights-draft06.txt
           # 5.2: an ACL of no ACEs leaves each of the 512 modes as it was.
-          (cd "$HOME/pynfs/nfs4.1" && timeout 300 python3 ./emptyacl.py /tank) 2>&1 | tee out/emptyacl.txt
+          (cd "$HOME/pynfs/nfs4.1" && timeout 300 python3 ./emptyacl.py /tank/x) 2>&1 | tee out/emptyacl.txt
           grep -q '^failures: 0$' out/ownerrights-draft06.txt
           grep -q '^changed: 0$' out/emptyacl.txt
       - name: The SETATTR after an exclusive create, RFC 8881 s6.4.3

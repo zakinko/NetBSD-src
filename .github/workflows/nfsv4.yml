@@ -222,7 +222,7 @@ jobs:
         run: |
           set -o pipefail
           sudo python3 ci/nfsv4/v3/v3excl.py 127.0.0.1 /tank/x v3or-raw v3st-raw --udp \
-              --restart "ssh netbsd 'pgrep -x nfsd | xargs echo nfsd was; pkill -x nfsd; sleep 2; ! pgrep -x nfsd && /usr/sbin/nfsd -u -n 4 && sleep 1 && pgrep -x nfsd | xargs echo nfsd is' && sleep 3" 2>&1 | tee out/v3excl.txt
+              --restart "ssh netbsd sh /var/tmp/nfsv4/v3/restart-nfsd.sh && sleep 3" 2>&1 | tee out/v3excl.txt
       - name: NFSv3 (v3), what the server holds
         if: always() && contains(needs.build.outputs.tests, ' v3 ')
         run: ssh netbsd 'sh /var/tmp/nfsv4/v3/sdump.sh /tank/x "env LD_LIBRARY_PATH=/lib /var/tmp/aclu/getfacl -q"' 2>&1 | tee out/v3-server-dump.txt

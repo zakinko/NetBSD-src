@@ -1153,7 +1153,15 @@ uint32_t
 nfsv4_io_check(struct nfsv4_compound *c, const struct nfsv4_stateid *si,
     bool write)
 {
-	struct vnode *vp = c->c_cur.cf_vp;
+
+	return nfsv4_io_check_vp(c, si, c->c_cur.cf_vp, write);
+}
+
+/* The same for a file that is not the current one: COPY's source. */
+uint32_t
+nfsv4_io_check_vp(struct nfsv4_compound *c, const struct nfsv4_stateid *si,
+    struct vnode *vp, bool write)
+{
 	struct nfsv4_state *st = NULL, *o;
 	struct nfsv4_state *open;
 	struct nfsv4_file *f;
@@ -1181,6 +1189,9 @@ nfsv4_io_check(struct nfsv4_compound *c, const struct nfsv4_stateid *si,
 		if (!write && si->si_seqid != 0)
 			goto out;
 	} else {
+		/* RFC 7862 s4.6.2: the copy stateid of a COPY_NOTIFY. */
+		if (!write && nfsv4_cnr_ok(si, vp))
+			goto out;
 		status = nfsv4_stateid_lookup(c, si, &st);
 		if (status != NFS4_OK)
 			goto out;
@@ -1318,8 +1329,12 @@ nfsv4_op_read(struct nfsv4_compound *c, union nfsv4_args *a)
 
 	n = count - uio.uio_resid;
 	eof = ra->offset + n >= va.va_size;	/* s16.23.4 */
-	if (!xdr_u_int32_t(c->c_rx, &eof) || !xdr_u_int32_t(c->c_rx, &n) ||
-	    (n != 0 && !xdr_opaque(c->c_rx, buf, n)))
+	if (!xdr_u_int32_t(c->c_rx, &eof) || !xdr_u_int32_t(c->c_rx, &n)) {
+		st = NFS4ERR_RESOURCE;
+		goto out;
+	}
+	oncrpc_req_ddp_result(c->c_rq, XDR_GETPOS(c->c_rx), n);	/* RFC 8267 */
+	if (n != 0 && !xdr_opaque(c->c_rx, buf, n))
 		st = NFS4ERR_RESOURCE;
 out:
 	if (buf != NULL)

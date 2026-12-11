@@ -34,6 +34,9 @@
  * keeps them, and quota_* to the file system's quota; a file system with
  * neither has them left out of supported_attrs as s16.7.4 allows.  acl and aclsupport are in it only
  * where the file system has ACLs.
+ *
+ * sec_label is given in the Limited Server Mode of RFC 7862 s9.5.2, see
+ * nfsv4_label.c.
  */
 
 #include <sys/cdefs.h>
@@ -52,6 +55,10 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/time.h>
 #include <sys/unistd.h>
 #include <sys/vnode.h>
+
+#include <nfs/nfs_xattr.h>
+
+#include <oncrpc/oncrpc_gss.h>
 
 #include <fs/nfsv4/nfsv4_var.h>
 #include <fs/nfsv4/nfsv4_state.h>
@@ -254,16 +261,44 @@ attr_w2_supported(struct vnode *vp)
 	return vp != NULL && nfsv4_xstore_ok(vp) ? m | W2_RETENTION : m;
 }
 
+#define	W2(n)		(1U << ((n) - 64))
+
+/*
+ * What the third word has of version 4.2 for this object in this minor
+ * version, RFC 7862 s12.1 and RFC 8276 s8.2.  CLONE goes with
+ * clone_blksize, s4.1.2.
+ * space_freed is left out on ZFS, as what deleting a file would free
+ * depends on the blocks and snapshots that share it, which nothing here
+ * can find out.
+ */
+static uint32_t
+attr_w2_by(struct vnode *vp, uint32_t minor)
+{
+	uint32_t w2 = 0;
+	bool zfs;
+
+	if (minor >= 2) {
+		w2 |= W2(FATTR4_CHANGE_ATTR_TYPE) | W2(FATTR4_XATTR_SUPPORT);
+		zfs = vp != NULL && strcmp(vp->v_mount->mnt_stat.f_fstypename,
+		    MOUNT_ZFS) == 0;
+		w2 |= zfs ? W2(FATTR4_CLONE_BLKSIZE) :
+		    vp != NULL ? W2(FATTR4_SPACE_FREED) : 0;
+	}
+	return w2;
+}
+
 /* Words past two that this minor version has nothing to say of. */
 static inline bool
-attr_more(const struct nfsv4_bitmap *bm, uint32_t minor)
+attr_more(const struct nfsv4_bitmap *bm, struct vnode *vp, uint32_t minor)
 {
 	uint32_t w2;
 
 	w2 = bm->bm_n > 2 ? bm->bm_w[2] : 0;
 	if (minor != 0)
 		w2 &= ~(W2_ALL | W2_RETENTION | W2_PNFS | nfsv4_choice_w2());
-	return bm->bm_more || w2 != 0;
+	if (minor >= 2)
+		w2 &= ~W2(FATTR4_SEC_LABEL);	/* the caller looks at that */
+	return bm->bm_more || (w2 & ~attr_w2_by(vp, minor)) != 0;
 }
 
 static inline uint64_t
@@ -340,12 +375,17 @@ nfsv4_attr_supported(const struct nfsv4_compound *c,
 
 	uint64_t m = attr_supported_full(vp);
 
+	if (c->c_minor >= 2 && bm->bm_n > 2 &&
+	    (bm->bm_w[2] & W2(FATTR4_SEC_LABEL)) != 0 &&
+	    !nfsv4_label_supported(vp))
+		return false;
 	if (c->c_minor == 0)
 		m &= ~attr_v41;
-	if (c->c_minor != 0 && bm->bm_n > 2 &&
-	    (bm->bm_w[2] & ~attr_w2_supported(vp)) != 0)
+	if (c->c_minor != 0 && bm->bm_n > 2 && (bm->bm_w[2] &
+	    ~(attr_w2_supported(vp) | attr_w2_by(vp, c->c_minor) |
+	    (c->c_minor >= 2 ? W2(FATTR4_SEC_LABEL) : 0))) != 0)
 		return false;
-	return !attr_more(bm, c->c_minor) && (attr_mask(bm) & ~m) == 0;
+	return !attr_more(bm, vp, c->c_minor) && (attr_mask(bm) & ~m) == 0;
 }
 
 static uint32_t
@@ -383,6 +423,25 @@ nfsv4_attr_change(const struct vnode *vp, const struct vattr *va)
 	if (strcmp(vp->v_mount->mnt_stat.f_fstypename, MOUNT_ZFS) == 0)
 		ch += va->va_filerev;
 	return ch;
+}
+
+/*
+ * RFC 7862 s12.2.3, a per file system attribute.  FFS and tmpfs do what
+ * nfsv4_attr_change() relies on, and the value is time_metadata folded,
+ * so NFS4_CHANGE_TYPE_IS_TIME_METADATA.  ZFS adds a sequence number to a
+ * ctime that can go backwards, and the others are not known to move
+ * ctime for each change.
+ */
+static uint32_t
+attr_change_type(const struct vnode *vp)
+{
+
+	if (vp != NULL &&
+	    (strcmp(vp->v_mount->mnt_stat.f_fstypename, MOUNT_FFS) == 0 ||
+	    strcmp(vp->v_mount->mnt_stat.f_fstypename, MOUNT_MFS) == 0 ||
+	    strcmp(vp->v_mount->mnt_stat.f_fstypename, MOUNT_TMPFS) == 0))
+		return NFS4_CHANGE_TYPE_IS_TIME_METADATA;
+	return NFS4_CHANGE_TYPE_IS_UNDEFINED;
 }
 
 static bool
@@ -685,16 +744,6 @@ attr_pseudo_fileid(const struct nfsv4_cfh *cf)
 	return h;
 }
 
-/* The high bit keeps it from the numbers that files have. */
-static uint64_t
-attr_named_fileid(uint64_t id, const char *name)
-{
-
-	for (; *name != '\0'; name++)
-		id = (id ^ (uint8_t)*name) * 0x100000001b3ULL;
-	return id | (1ULL << 63);
-}
-
 /*
  * RFC 7530 s5.8.2.19: at the root of a file system, the file id of the
  * directory at the bottom of whatever is mounted there.
@@ -751,9 +800,9 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 	struct vattr va;
 	struct timespec boot;
 	uint64_t m, out, id, maxsize, sup;
-	uint32_t st, w2, ch;
+	uint32_t st, w2, ch, w2v42, w2out, w2sup;
 	u_int n;
-	bool ok;
+	bool ok, any;
 	XDR x;
 	int error;
 
@@ -771,33 +820,38 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 		m &= attr_absent;
 	else if (rderr != NFS4_OK)
 		m &= BIT(FATTR4_RDATTR_ERROR);
+	w2sup = attr_w2_by(vp, c->c_minor);
+	w2v42 = want->bm_n > 2 ? want->bm_w[2] : 0;
+	/* Finding out takes the vnode, so only when it matters. */
+	if (c->c_minor >= 2 && ((m & BIT(FATTR4_SUPPORTED_ATTRS)) != 0 ||
+	    (w2v42 & W2(FATTR4_SEC_LABEL)) != 0) && nfsv4_label_supported(vp))
+		w2sup |= W2(FATTR4_SEC_LABEL);
+	w2v42 &= w2sup;
+	if (rderr != NFS4_OK)
+		w2v42 = 0;
 
 	id = 0;
-	if (vp != NULL && (m & attr_vattr) != 0) {
-		vn_lock(vp, LK_SHARED | LK_RETRY);
-		error = VOP_GETATTR(vp, &va, cf->cf_cred);
-		VOP_UNLOCK(vp);
-		/* RFC 8881 s5.13: one whose retention ended is let go. */
-		if (error == 0 && cf->cf_attr == 0 &&
-		    (va.va_flags & UF_IMMUTABLE) != 0 &&
-		    !nfsv4_retained(vp, false)) {
+	if (vp != NULL && ((m & attr_vattr) != 0 ||
+	    (w2v42 & (W2(FATTR4_CLONE_BLKSIZE) | W2(FATTR4_SPACE_FREED))) != 0)) {
+		if (cf->cf_attr != 0) {
+			/* As versions 2 and 3 make them. */
+			error = nfs_xattr_vattr(vp, cf->cf_cred,
+			    cf->cf_attr == NFSV4_ATTR_DIR ? NFS_XATTR_DIR :
+			    NFS_XATTR_FILE, cf->cf_aname, &va);
+		} else {
 			vn_lock(vp, LK_SHARED | LK_RETRY);
 			error = VOP_GETATTR(vp, &va, cf->cf_cred);
 			VOP_UNLOCK(vp);
+			/* RFC 8881 s5.13: one whose retention ended is let go. */
+			if (error == 0 && (va.va_flags & UF_IMMUTABLE) != 0 &&
+			    !nfsv4_retained(vp, false)) {
+				vn_lock(vp, LK_SHARED | LK_RETRY);
+				error = VOP_GETATTR(vp, &va, cf->cf_cred);
+				VOP_UNLOCK(vp);
+			}
 		}
 		if (error != 0)
 			return nfsv4_errno(error);
-		if (cf->cf_attr == NFSV4_ATTR_FILE) {
-			/* Its own number among the file system's. */
-			va.va_fileid = attr_named_fileid(va.va_fileid,
-			    cf->cf_aname);
-			va.va_size = 0;
-			if ((m & BIT(FATTR4_SIZE)) != 0) {
-				error = nfsv4_xattr_size(cf, &va.va_size);
-				if (error != 0)
-					return nfsv4_errno(error);
-			}
-		}
 		/* s10.4.3 */
 		if (c->c_ov.ao_valid) {
 			va.va_size = c->c_ov.ao_size;
@@ -862,8 +916,8 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 			ok = attr_u32(&x, c->c_minor != 0 ? 3 : 2) &&
 			    attr_u32(&x, W0(sup)) && attr_u32(&x, W1(sup));
 			if (ok && c->c_minor != 0)
-				ok = attr_u32(&x, cf->cf_attr == 0 ?
-				    attr_w2_supported(vp) : W2_ALL);
+				ok = attr_u32(&x, (cf->cf_attr == 0 ?
+				    attr_w2_supported(vp) : W2_ALL) | w2sup);
 			break;
 		case FATTR4_ACL:
 			ok = nfsv4_acl_put(&x, acl);
@@ -970,7 +1024,7 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 			break;
 		case FATTR4_NAMED_ATTR:
 			ok = attr_u32(&x, vp != NULL && cf->cf_attr == 0 &&
-			    nfsv4_xattr_any(cf));
+			    nfs_xattr_any(vp, cf->cf_cred, &any) == 0 && any);
 			break;
 		case FATTR4_CASE_INSENSITIVE:
 			ok = attr_u32(&x, 0);
@@ -1152,16 +1206,45 @@ nfsv4_attr_fill(struct nfsv4_compound *c, const struct nfsv4_cfh *cf,
 		return NFS4ERR_ACLFT_TOOBIG;
 	}
 
+	/* RFC 7530 s16.7.4, lowest number first. */
+	w2out = 0;
+	if (ok && rderr == NFS4_OK && (w2v42 & W2(FATTR4_CLONE_BLKSIZE)) != 0) {
+		/*
+		 * In bytes, and per file on ZFS: RFC 7862 s12.2.1 says
+		 * neither, draft-cel-nfsv4-copy-implementation-experience-03
+		 * s10.1 asks for both.
+		 */
+		ok = attr_u32(&x, (uint32_t)va.va_blocksize);
+		w2out |= W2(FATTR4_CLONE_BLKSIZE);
+	}
+	if (ok && (w2v42 & W2(FATTR4_SPACE_FREED)) != 0) {
+		/* s12.2.2; another link keeps the blocks. */
+		ok = attr_u64(&x, va.va_nlink > 1 ? 0 : va.va_bytes);
+		w2out |= W2(FATTR4_SPACE_FREED);
+	}
+	if (ok && (w2v42 & W2(FATTR4_CHANGE_ATTR_TYPE)) != 0) {
+		ok = attr_u32(&x, attr_change_type(vp));
+		w2out |= W2(FATTR4_CHANGE_ATTR_TYPE);
+	}
+	if (ok && (w2v42 & W2(FATTR4_SEC_LABEL)) != 0) {
+		ok = nfsv4_label_put(&x, vp);
+		w2out |= W2(FATTR4_SEC_LABEL);
+	}
+	if (ok && (w2v42 & W2(FATTR4_XATTR_SUPPORT)) != 0) {
+		ok = attr_u32(&x, nfsv4_xattr_supported(vp, cf->cf_cred));
+		w2out |= W2(FATTR4_XATTR_SUPPORT);
+	}
+
 	if (sb != NULL)
 		kmem_free(sb, sizeof(*sb));
 	if (acl != NULL)
 		acl_free(acl);
 	if (!ok)
 		return NFS4ERR_TOOSMALL;
-	got->bm_n = w2 != 0 ? 3 : 2;
+	got->bm_n = (w2 | w2out) != 0 ? 3 : 2;
 	got->bm_w[0] = W0(out);
 	got->bm_w[1] = W1(out);
-	got->bm_w[2] = w2;
+	got->bm_w[2] = w2 | w2out;
 	got->bm_more = false;
 	*lenp = xdr_getpos(&x);
 	return NFS4_OK;
@@ -1256,6 +1339,9 @@ nfsv4_attr_strid(bool group, const char *buf, u_int len, uint32_t flavor,
 
 	if ((at = memchr(buf, '@', len)) != NULL)
 		return nfsv4_idmap_in(group, buf, len, (u_int)(at - buf), idp);
+	/* s5.9: numbers are for those outside Kerberos. */
+	if (flavor == RPCSEC_GSS)
+		return NFS4ERR_BADOWNER;
 	if (buf[0] == '0' && len > 1)		/* "no leading zeros" */
 		return NFS4ERR_BADOWNER;
 	v = 0;
@@ -1347,9 +1433,11 @@ nfsv4_attr_parse(struct nfsv4_compound *c, const struct nfsv4_fattr *fa,
 {
 	XDR *x = c->c_ax;
 	uint64_t m = attr_mask(&fa->fa_mask);
+	struct nfsv4_bitmap bm = fa->fa_mask;
 	uint32_t st, v, id, w2, ch;
 	u_int n, end;
 	bool choice;
+	bool label = false;
 
 	vattr_null(va);
 	*setp = 0;
@@ -1375,11 +1463,23 @@ nfsv4_attr_parse(struct nfsv4_compound *c, const struct nfsv4_fattr *fa,
 	 */
 	if (ch != 0 && !nfsv4_choice_supported(c->c_cur.cf_vp))
 		return NFS4ERR_ATTRNOTSUPP;
+	/* Everything of version 4.2 that is given here is read-only. */
+	if (c->c_minor >= 2 && fa->fa_mask.bm_n > 2 &&
+	    (fa->fa_mask.bm_w[2] & attr_w2_by(c->c_cur.cf_vp, c->c_minor)) != 0)
+		return NFS4ERR_INVAL;
+	if (c->c_minor >= 2 && bm.bm_n > 2 &&
+	    (bm.bm_w[2] & W2(FATTR4_SEC_LABEL)) != 0) {
+		if (!nfsv4_label_supported(c->c_cur.cf_vp))
+			return NFS4ERR_ATTRNOTSUPP;
+		bm.bm_w[2] &= ~W2(FATTR4_SEC_LABEL);
+		w2 &= ~W2(FATTR4_SEC_LABEL);
+		label = true;
+	}
 	/* RFC 8881 s5.5: it is known, and get-only. */
-	if (!attr_more(&fa->fa_mask, c->c_minor) &&
+	if (!attr_more(&bm, c->c_cur.cf_vp, c->c_minor) &&
 	    (w2 & ~(W2_SETONLY | W2_HOLD | W2_MODEMASK)) != 0)
 		return NFS4ERR_INVAL;
-	if (attr_more(&fa->fa_mask, c->c_minor) ||
+	if (attr_more(&bm, c->c_cur.cf_vp, c->c_minor) ||
 	    (m & ~(attr_supported | attr_stored | attr_quota |
 	    BIT(FATTR4_DACL) | BIT(FATTR4_SACL) |
 	    (nfsv4_pnfs_on() ? attr_pnfs : 0))) != 0)
@@ -1558,6 +1658,8 @@ nfsv4_attr_parse(struct nfsv4_compound *c, const struct nfsv4_fattr *fa,
 		c->c_xs.xs_set2 = w2 & ~W2_MODEMASK;
 		c->c_xs.xs_masked = (w2 & W2_MODEMASK) != 0;
 	}
+	if (st == NFS4_OK && label)
+		st = nfsv4_label_parse(c, x);
 	if (st == NFS4_OK && XDR_GETPOS(x) != fa->fa_pos + fa->fa_len)
 		st = NFS4ERR_BADXDR;
 	if (!XDR_SETPOS(x, end))

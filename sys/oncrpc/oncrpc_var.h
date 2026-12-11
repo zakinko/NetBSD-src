@@ -63,11 +63,13 @@ enum oncrpc_decoded
 	oncrpc_msg_decode_call(XDR *, struct oncrpc_call *);
 bool	oncrpc_msg_encode_accepted(XDR *, uint32_t, uint32_t, uint32_t,
 	    uint32_t);
+bool	oncrpc_msg_encode_accepted_verf(XDR *, uint32_t, uint32_t, const void *,
+	    uint32_t, uint32_t, uint32_t, uint32_t);
 bool	oncrpc_msg_encode_denied_vers(XDR *, uint32_t);
 bool	oncrpc_msg_encode_denied_auth(XDR *, uint32_t, uint32_t);
 bool	oncrpc_msg_encode_call(XDR *, uint32_t,
 	    const struct oncrpc_clnt_call *);
-int	oncrpc_msg_decode_reply(XDR *, uint32_t);
+int	oncrpc_msg_decode_reply(XDR *, uint32_t, struct oncrpc_opaque_auth *);
 
 /*
  * An authentication flavor, server side.  Returns an auth_stat, and on
@@ -97,6 +99,104 @@ struct oncrpc_rm {
 	bool		rm_inframe;	/* header seen, rm_need is good */
 	bool		rm_last;	/* this fragment ends the record */
 };
+
+/*
+ * None of these come from the RFC.  ONCRPC_MAXMSG is the largest record
+ * accepted.
+ */
+#define	ONCRPC_MAXMSG		(1024 * 1024)
+
+/* xp_flags */
+#define	XP_READABLE	0x01	/* the transport may have something */
+#define	XP_QUEUED	0x02	/* on svc_pending */
+#define	XP_RECEIVING	0x04	/* a worker is in xo_recv */
+#define	XP_SENDING	0x08	/* a worker is in xo_send */
+#define	XP_DEAD		0x10	/* shut down, off svc_xprts */
+
+struct socket;
+struct oncrpc_xprt;
+struct oncrpc_ireq;
+struct oncrpc_rdma_ulb;
+struct oncrpc_bcall;
+struct oncrpc_program;
+
+/*
+ * What differs from one transport to another.  xo_recv is called by one
+ * worker at a time.  It returns the next message in *mp, or leaves that
+ * NULL with nothing to do yet, or returns an error, which takes the
+ * xprt away.  *namp is the sender on a transport with no one peer, and
+ * *ctxp what the transport wants to have when replying to this call,
+ * given back to xo_send and to xo_ctxfree.  xo_send consumes the reply
+ * and is called by one worker at a time.  xo_shutdown wakes anything
+ * sleeping in the others; the last two are for a transport with such a
+ * thing to do.
+ *
+ * xo_bcall is for a transport that carries calls of ours to the peer,
+ * as oncrpc_svc_call() makes them: may one of len bytes go now.  0 has
+ * counted it, and the call then reaches xo_send with no ctx; EAGAIN is
+ * not yet; anything else is never.  NULL is no such direction at all.
+ *
+ * The last three are RPC-with-TLS, RFC 9289, on a transport that has
+ * it.  xo_starttls answers an AUTH_TLS probe (s4.1) with the auth_stat
+ * of the reply, and sets *offer for the STARTTLS verifier; it may set
+ * the call's ctx, which xo_send then sees.  xo_tls says whether a call,
+ * by its ctx, came within TLS, and gives the "tls-exporter" binding of
+ * RFC 9266 s2 when asked.  xo_flush is called by a sender before it
+ * stops, with svc_lock and XP_SENDING held; it may drop and retake the
+ * lock, and true takes the xprt away.  NULL for all three is a
+ * transport without TLS, whose probes are answered as by a server
+ * without it.
+ */
+struct oncrpc_xprt_ops {
+	int	(*xo_recv)(struct oncrpc_xprt *, struct mbuf **, struct mbuf **,
+		    void **);
+	int	(*xo_send)(struct oncrpc_xprt *, struct mbuf *, struct mbuf *,
+		    void *);
+	void	(*xo_shutdown)(struct oncrpc_xprt *);
+	void	(*xo_destroy)(struct oncrpc_xprt *);
+	void	(*xo_ctxfree)(struct oncrpc_xprt *, void *);
+	void	(*xo_ddp_result)(void *, u_int, u_int);
+	void	(*xo_ddp_fix)(void *, u_int, bool);
+	int	(*xo_bcall)(struct oncrpc_xprt *, u_int);
+	uint32_t (*xo_starttls)(struct oncrpc_xprt *, struct mbuf *, void **,
+		    bool *);
+	bool	(*xo_tls)(struct oncrpc_xprt *, void *, uint8_t *);
+	bool	(*xo_flush)(struct oncrpc_xprt *);
+};
+
+struct oncrpc_xprt {
+	struct oncrpc_svc	*xp_svc;
+	const struct oncrpc_xprt_ops *xp_ops;
+	void			*xp_priv;
+	struct file		*xp_fp;		/* NULL with no socket */
+	struct socket		*xp_so;
+	struct mbuf		*xp_nam;	/* the peer, if connected */
+	const void		*xp_tag;	/* for closesocks */
+	const void		*xp_lastop;	/* owner of the last served */
+	bool			 xp_mixed;	/* has served more than one */
+	void			*xp_ctx;	/* see oncrpc_req_ctx() */
+	void			(*xp_ctxdtor)(void *);
+	u_int			 xp_refs;
+	u_int			 xp_flags;
+	u_int			 xp_nreqs;	/* calls in progress */
+	uint64_t		 xp_id;		/* rq_connid */
+	LIST_HEAD(, oncrpc_bcall) xp_bcalls;	/* waiting for a reply */
+	TAILQ_ENTRY(oncrpc_xprt) xp_pending;
+	LIST_ENTRY(oncrpc_xprt)	 xp_list;
+	SIMPLEQ_HEAD(, oncrpc_ireq) xp_sendq;
+};
+
+struct oncrpc_xprt *
+	oncrpc_xprt_create(struct oncrpc_svc *,
+	    const struct oncrpc_xprt_ops *, void *, struct mbuf *);
+void	oncrpc_xprt_start(struct oncrpc_xprt *);
+int	oncrpc_xprt_addsock(struct oncrpc_svc *, struct file *, struct mbuf *,
+	    const struct oncrpc_xprt_ops *, void *);
+void	oncrpc_xprt_ready(struct oncrpc_xprt *);
+void	oncrpc_xprt_rele(struct oncrpc_xprt *);
+void	oncrpc_xprt_zap(struct oncrpc_xprt *);
+const struct oncrpc_rdma_ulb *
+	oncrpc_svc_ulb(struct oncrpc_svc *, uint32_t, uint32_t);
 
 void	oncrpc_rm_init(struct oncrpc_rm *, u_int);
 void	oncrpc_rm_fini(struct oncrpc_rm *);

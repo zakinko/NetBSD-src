@@ -319,12 +319,37 @@ struct nfsv4_args_release_lockowner {
 };
 
 /* RFC 8881 s18.35.1; what is not kept is decoded only to be passed. */
+/* How many OIDs of each kind are looked at; a choice. */
+#define	NFSV4_SSV_ALGS		16
+
+struct nfsv4_oid {			/* sec_oid4 */
+	uint8_t		o_len;
+	uint8_t		o_data[15];
+};
+
 struct nfsv4_args_exchange_id {
 	struct nfsv4_verifier verifier;
 	uint32_t	idlen;
 	uint8_t		id[NFS4_OPAQUE_LIMIT];
 	uint32_t	flags;
 	uint32_t	how;
+	struct nfsv4_bitmap must_enforce;	/* SP4_MACH_CRED, s18.35.1 */
+	struct nfsv4_bitmap must_allow;
+	/* ssv_sp_parms4; an OID too long to be one known has length 0 */
+	uint32_t	nhash;
+	struct nfsv4_oid hash[NFSV4_SSV_ALGS];
+	uint32_t	nencr;
+	struct nfsv4_oid encr[NFSV4_SSV_ALGS];
+	uint32_t	ssv_window;
+	uint32_t	ssv_nhandles;
+};
+
+/* SET_SSV4args, s18.47.1 */
+struct nfsv4_args_set_ssv {
+	uint32_t	ssvlen;
+	uint8_t		ssv[64];
+	uint32_t	diglen;
+	uint8_t		digest[64];
 };
 
 /* channel_attrs4, RFC 8881 s18.36.1 */
@@ -346,6 +371,11 @@ struct nfsv4_cbsec {
 	uint32_t	cs_flavor;	/* the first of the others */
 	uint32_t	cs_uid;		/* of AUTH_SYS */
 	uint32_t	cs_gid;
+	uint32_t	cs_gsssvc;	/* of the first RPCSEC_GSS, s18.36.1 */
+	uint32_t	cs_hsrvlen;
+	uint8_t		cs_hsrv[64];	/* gcbp_handle_from_server */
+	uint32_t	cs_hclilen;
+	uint8_t		cs_hcli[64];	/* gcbp_handle_from_client */
 };
 
 struct nfsv4_args_create_session {
@@ -453,6 +483,70 @@ struct nfsv4_args_want_delegation {
 	uint32_t	claim;		/* deleg_claim4 */
 };
 
+/* ALLOCATE and DEALLOCATE, RFC 7862 s15.1.1, s15.4.1 */
+struct nfsv4_args_range {
+	struct nfsv4_stateid stateid;
+	uint64_t	offset;
+	uint64_t	length;
+};
+
+/* COPY, RFC 7862 s15.2.1, and CLONE, s15.13.1 */
+struct nfsv4_args_copy {
+	struct nfsv4_stateid src_stateid;
+	struct nfsv4_stateid dst_stateid;
+	uint64_t	src_offset;
+	uint64_t	dst_offset;
+	uint64_t	count;
+	uint32_t	consecutive;
+	uint32_t	synchronous;
+	uint32_t	nsources;	/* of ca_source_server<> */
+	bool		have_addr;	/* the first NL4_NETADDR of it */
+	struct nfsv4_clientaddr addr;
+};
+
+/* RFC 7862 s15.5.1 */
+struct nfsv4_args_io_advise {
+	struct nfsv4_stateid stateid;
+	uint64_t	offset;
+	uint64_t	count;
+	struct nfsv4_bitmap hints;
+};
+
+/* RFC 7862 s15.11.1 */
+struct nfsv4_args_seek {
+	struct nfsv4_stateid stateid;
+	uint64_t	offset;
+	uint32_t	what;
+};
+
+/* RFC 7862 s15.12.1, with adb_pattern left in the stream */
+struct nfsv4_args_write_same {
+	struct nfsv4_stateid stateid;
+	uint32_t	stable;
+	uint64_t	offset;
+	uint64_t	block_size;
+	uint64_t	block_count;
+	uint64_t	reloff_blocknum;
+	uint32_t	block_num;
+	uint64_t	reloff_pattern;
+	uint32_t	pattern_len;
+	u_int		pattern_pos;
+};
+
+/* RFC 8276 s8.4.2.1, with sxa_value left in the stream */
+struct nfsv4_args_setxattr {
+	uint32_t	option;
+	struct nfsv4_name key;
+	uint32_t	len;
+	u_int		pos;
+};
+
+/* RFC 8276 s8.4.3.1 */
+struct nfsv4_args_listxattrs {
+	uint64_t	cookie;
+	uint32_t	maxcount;
+};
+
 union nfsv4_args {
 	struct nfsv4_args_want_delegation want_delegation;
 	struct nfsv4_args_get_dir_delegation get_dir_delegation;
@@ -467,6 +561,7 @@ union nfsv4_args {
 	struct nfsv4_args_sessionid	sessionid;
 	struct nfsv4_args_bind_conn	bind_conn;
 	struct nfsv4_args_sequence	sequence;
+	struct nfsv4_args_set_ssv	set_ssv;
 	struct nfsv4_args_test_stateid	test_stateid;
 	struct nfsv4_args_u32		u32;
 	struct nfsv4_args_access	access;
@@ -494,6 +589,13 @@ union nfsv4_args {
 	struct nfsv4_args_setclientid_confirm setclientid_confirm;
 	struct nfsv4_args_write		write;
 	struct nfsv4_args_release_lockowner release_lockowner;
+	struct nfsv4_args_range		range;
+	struct nfsv4_args_copy		copy;
+	struct nfsv4_args_io_advise	io_advise;
+	struct nfsv4_args_seek		seek;
+	struct nfsv4_args_write_same	write_same;
+	struct nfsv4_args_setxattr	setxattr;
+	struct nfsv4_args_listxattrs	listxattrs;
 };
 
 /* Pieces shared by several operations, or by the results. */

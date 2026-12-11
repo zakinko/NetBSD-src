@@ -70,6 +70,10 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <nfs/nfsproto.h>
 #include <nfs/nfs.h>
 #include <nfs/nfs_var.h>
+#include <nfs/nfs_xattr.h>
+
+#include <oncrpc/oncrpc_gss.h>
+#include <oncrpc/oncrpc_sec.h>
 
 #include <fs/nfsv4/nfsv4_var.h>
 #include <fs/nfsv4/nfsv4_state.h>
@@ -230,6 +234,32 @@ nfsv4_cfh_copy(struct nfsv4_cfh *to, const struct nfsv4_cfh *from)
  * this is about how it connected.  Which operation says so depends on
  * those around it, RFC 8881 s2.6.3.1.1, so here it is only noted.
  */
+/*
+ * May this flavor, or pseudo flavor, use an export with these flags?
+ * The test is for the flavor exactly, RFC 2623 s3.2: a triple is
+ * exported or it is not, and krb5p does not stand in for krb5.
+ */
+bool
+nfsv4_sec_allowed(int exflags, uint32_t flavor)
+{
+	int sec = exflags & NFS_EXSEC_MASK;
+
+	switch (flavor) {
+	case ONCRPC_AUTH_NONE:
+		return sec == 0 || (sec & NFS_EXSEC_NONE) != 0;
+	case ONCRPC_AUTH_SYS:
+		return sec == 0 || (sec & NFS_EXSEC_SYS) != 0;
+	case RPCSEC_GSS_KRB5:
+		return (sec & NFS_EXSEC_KRB5) != 0;
+	case RPCSEC_GSS_KRB5I:
+		return (sec & NFS_EXSEC_KRB5I) != 0;
+	case RPCSEC_GSS_KRB5P:
+		return (sec & NFS_EXSEC_KRB5P) != 0;
+	default:
+		return false;
+	}
+}
+
 static uint32_t
 cfh_export(struct nfsv4_compound *c, struct mount *mp, struct nfsv4_cfh *cf)
 {
@@ -250,6 +280,14 @@ cfh_export(struct nfsv4_compound *c, struct mount *mp, struct nfsv4_cfh *cf)
 		    ntohs(sin->sin_port) >= IPPORT_RESERVED)
 			cf->cf_wrongsec = true;
 	}
+
+	/*
+	 * RFC 7530 s3.3.2 and RFC 8881 s2.6.3.1: a flavor the export does
+	 * not have.  As the port above, it is noted for the COMPOUND to
+	 * answer, as the minor version says, s16.20.4 for PUTFH in 4.0.
+	 */
+	if (!nfsv4_sec_allowed(exflags, rq->rq_secflavor))
+		cf->cf_wrongsec = true;
 
 	if (rq->rq_cred == NULL) {
 		kauth_cred_hold(anon);
@@ -289,7 +327,8 @@ nfsv4_cfh_setattr(struct nfsv4_cfh *cf, u_int kind, const char *name,
 		break;
 	case NFSV4_ATTR_FILE:
 		fh->fh_data[0] = NFSV4_FHT_ATTR;
-		nfsv4_xattr_hash(name, len, fh->fh_data + fh->fh_len);
+		nfs_xattr_key(name, len, fh->fh_data + fh->fh_len,
+		    NFSV4_ANAME_HASH);
 		fh->fh_len += NFSV4_ANAME_HASH;
 		memcpy(cf->cf_aname, name, len);
 		cf->cf_aname[len] = '\0';

@@ -42,6 +42,7 @@ struct nameidata;
 struct nfsv4_client;
 struct nfsv4_session;
 struct nfsv4_slot;
+struct sockaddr_storage;
 struct vattr;
 struct vnode;
 
@@ -147,6 +148,8 @@ struct nfsv4_compound {
 	struct nfsv4_xstore c_xs;
 	struct nfsv4_attrov c_ov;	/* for the GETATTR going on */
 	bool		c_probed;	/* fs_locations of an absent fs, s9.14.3 */
+	char		*c_setlabel;	/* the same, for sec_label */
+	u_int		c_setlabellen;
 	uint32_t	c_minor;
 	uint32_t	c_numops;
 	uint32_t	c_opi;		/* index of the current operation */
@@ -158,6 +161,7 @@ struct nfsv4_compound {
 	bool		c_cachethis;
 	bool		c_uncached;	/* a retry with no reply kept */
 	uint32_t	c_seqflags;	/* sr_status_flags */
+	struct nfsv4_args_sequence c_seqargs;	/* for SET_SSV, s18.47.3 */
 	uint32_t	c_argsum;	/* of what follows SEQUENCE */
 	uint32_t	c_maxslot;	/* sr_highest_slotid */
 	uint32_t	c_resmax;	/* size of reply allowed, or 0 */
@@ -184,6 +188,8 @@ struct nfsv4_drc {
  * nothing for an error, unless the error has an arm of its own in the
  * result's union, because the COMPOUND cannot take bytes back.
  */
+extern const struct oncrpc_rdma_ulb nfsv4_ulb;
+
 typedef uint32_t (*nfsv4_op_t)(struct nfsv4_compound *, union nfsv4_args *);
 
 /*
@@ -202,6 +208,9 @@ typedef uint32_t (*nfsv4_op_t)(struct nfsv4_compound *, union nfsv4_args *);
  * has the most of them: ACL_MAX_ENTRIES of 28 bytes at the longest.
  */
 #define	NFSV4_ATTRBUF		8192
+
+/* slai_data<>, a choice: RFC 7862 s12.2.4 leaves it to the LFS. */
+#define	NFSV4_LABEL_MAX		4096
 
 #define	NFSV4_IMPL_MAX		64
 extern char nfsv4_impl_domain[], nfsv4_impl_name[];
@@ -243,6 +252,11 @@ uint32_t nfsv4_io_check(struct nfsv4_compound *, const struct nfsv4_stateid *,
 	    bool);
 uint32_t nfsv4_setattr_stateid(struct nfsv4_compound *,
 	    const struct nfsv4_stateid *);
+uint32_t nfsv4_io_check_vp(struct nfsv4_compound *,
+	    const struct nfsv4_stateid *, struct vnode *, bool);
+void	nfsv4_write_verf(struct nfsv4_verifier *);
+
+bool	nfsv4_sec_allowed(int, uint32_t);
 
 uint32_t nfsv4_errno(int);
 void	nfsv4_write_verf(struct nfsv4_verifier *);
@@ -289,11 +303,7 @@ uint64_t nfsv4_policy_gen(void);
 bool	nfsv4_moved_grace(void);
 bool	nfsv4_attr_absent_ok(const struct nfsv4_bitmap *);
 uint32_t nfsv4_xattr_byhash(struct nfsv4_cfh *, const uint8_t *);
-void	nfsv4_xattr_hash(const char *, size_t, uint8_t *);
 
-int	nfsv4_xattr_size(const struct nfsv4_cfh *, uint64_t *);
-int	nfsv4_xattr_list(const struct nfsv4_cfh *, char **, size_t *, size_t *);
-bool	nfsv4_xattr_any(const struct nfsv4_cfh *);
 uint32_t nfsv4_xattr_lookup(struct nfsv4_compound *, struct nfsv4_cfh *,
 	    const char *, struct nfsv4_cfh *);
 uint32_t nfsv4_xattr_prepare(struct nfsv4_cfh *, const char *, bool, bool,
@@ -348,6 +358,7 @@ bool	nfsv4_layout_ds_conn(struct socket *);
 extern int nfsv4_ds_owner;
 extern int nfsv4_no_reclaim_complete_ok;
 extern int nfsv4_layoutcommit_range;
+extern int nfsv4_getdevicelist_42;
 int	nfsv4_layout_setds(const char *);
 int	nfsv4_layout_setff(const char *);
 int	nfsv4_layout_setblk(const char *);
@@ -362,6 +373,7 @@ extern int nfsv4_layout_max;
 uint32_t nfsv4_layout_types(struct vnode *);
 uint32_t nfsv4_layout_blksize(struct vnode *);
 extern int nfsv4_numeric_owner_sys;
+extern int nfsv4_read_plus_zero_data;
 
 void	nfsv4_cfh_clear(struct nfsv4_cfh *);
 uint32_t nfsv4_cfh_put(struct nfsv4_compound *, const struct nfsv4_fh *);
@@ -434,10 +446,45 @@ uint32_t nfsv4_op_getfh(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_lookup(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_lookupp(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_lookupp(struct nfsv4_compound *);
+uint32_t nfsv4_mach_check(const struct nfsv4_compound *,
+	    const struct nfsv4_client *, uint32_t);
+void	nfsv4_ssv_forget(struct nfsv4_client *);
 uint32_t nfsv4_op_putfh(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_putpubfh(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_putrootfh(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_restorefh(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_savefh(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_allocate(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_clone(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_copy(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_deallocate(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_io_advise(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_offload_cancel(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_offload_status(struct nfsv4_compound *, union nfsv4_args *);
+void	nfsv4_offload_drain(void);
+uint32_t nfsv4_op_copy_notify(struct nfsv4_compound *, union nfsv4_args *);
+bool	nfsv4_cnr_ok(const struct nfsv4_stateid *, struct vnode *);
+bool	nfsv4_cnr_cancel(const struct nfsv4_stateid *, struct vnode *, uid_t);
+void	nfsv4_cnr_drain(void);
+int	nfsv4_rcopy(const struct nfsv4_clientaddr *, const struct nfsv4_fh *,
+	    const struct nfsv4_stateid *, uint64_t, struct vnode *,
+	    kauth_cred_t, uint64_t, uint64_t *);
+bool	nfsv4_uaddr_parse(const struct nfsv4_clientaddr *,
+	    struct sockaddr_storage *);
+extern char nfsv4_copy_addr[];
+uint32_t nfsv4_op_read_plus(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_seek(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_write_same(struct nfsv4_compound *, union nfsv4_args *);
+bool	nfsv4_xattr_supported(struct vnode *, kauth_cred_t);
+bool	nfsv4_label_supported(struct vnode *);
+bool	nfsv4_label_put(XDR *, struct vnode *);
+uint32_t nfsv4_label_parse(struct nfsv4_compound *, XDR *);
+uint32_t nfsv4_label_set(struct nfsv4_compound *, struct vnode *,
+	    kauth_cred_t);
+void	nfsv4_label_free(struct nfsv4_compound *);
+uint32_t nfsv4_op_getxattr(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_listxattrs(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_removexattr(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_setxattr(struct nfsv4_compound *, union nfsv4_args *);
 
 #endif /* !_FS_NFSV4_NFSV4_VAR_H_ */

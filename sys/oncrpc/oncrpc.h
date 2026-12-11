@@ -68,10 +68,16 @@
 #define	ONCRPC_AUTH_BADCRED	1
 #define	ONCRPC_AUTH_REJECTEDCRED 2
 #define	ONCRPC_AUTH_BADVERF	3
+#define	ONCRPC_AUTH_TOOWEAK	5
 
 /* RFC 5531 s8.2, enum auth_flavor */
 #define	ONCRPC_AUTH_NONE	0
 #define	ONCRPC_AUTH_SYS		1
+#define	ONCRPC_AUTH_TLS		7	/* RFC 9289 s7.1 */
+
+/* RFC 9289 s4.1, the body of the reply's verifier to an AUTH_TLS probe */
+#define	ONCRPC_STARTTLS		"STARTTLS"
+#define	ONCRPC_STARTTLS_LEN	8
 
 #define	ONCRPC_MAX_AUTH_BYTES	400	/* RFC 5531 s8.2, opaque body<400> */
 #define	ONCRPC_MAX_MACHINENAME	255	/* RFC 5531 App. A, machinename<255> */
@@ -84,6 +90,7 @@
 
 struct file;
 struct mbuf;
+struct socket;
 struct oncrpc_svc;
 struct oncrpc_req;
 struct sockaddr;
@@ -101,7 +108,13 @@ struct oncrpc_clnt_call {
 	void		*cc_arg;
 	bool		(*cc_decode)(XDR *, void *);
 	void		*cc_res;
+	struct oncrpc_gssc *cc_gss;	/* under this context, if any */
+	struct oncrpc_opaque_auth *cc_verfout; /* the reply's verifier */
+	const void	*cc_verf;	/* the verifier; flavor from cc_gss */
+	uint32_t	cc_verflen;
 };
+struct oncrpc_xprt;
+struct oncrpc_rdma_ulb;
 
 /* What a program's dispatch wants done with the request. */
 enum oncrpc_dispatch {
@@ -109,7 +122,9 @@ enum oncrpc_dispatch {
 	ONCRPC_NOREPLY,		/* no reply, RFC 5531 s8.4.1 */
 	ONCRPC_ERR_PROC,	/* PROC_UNAVAIL */
 	ONCRPC_ERR_ARGS,	/* GARBAGE_ARGS */
-	ONCRPC_ERR_SYSTEM	/* SYSTEM_ERR */
+	ONCRPC_ERR_SYSTEM,	/* SYSTEM_ERR */
+	ONCRPC_RAWREPLY,	/* rq_raw is the whole message, to send as is */
+	ONCRPC_DEFERRED		/* oncrpc_req_finish() will end the call */
 };
 
 /*
@@ -125,6 +140,14 @@ struct oncrpc_program {
 	enum oncrpc_dispatch
 			(*op_dispatch)(struct oncrpc_req *);
 	void		*op_arg;
+	/*
+	 * Programs of one holder, that a client uses together, name the
+	 * same op_owner.  oncrpc_svc_closesocks_for() counts a connection
+	 * that has served only them as the holder's.  NULL is the program
+	 * on its own.
+	 */
+	const void	*op_owner;
+	const struct oncrpc_rdma_ulb *op_ulb;	/* NULL: nothing is DDP-eligible */
 };
 
 /*
@@ -137,6 +160,9 @@ struct oncrpc_req {
 	uint32_t	rq_vers;
 	uint32_t	rq_proc;
 	uint32_t	rq_flavor;
+	uint32_t	rq_secflavor;	/* rq_flavor, or the pseudo flavor */
+	const char	*rq_principal;	/* under RPCSEC_GSS, for this call */
+	const void	*rq_gssctx;	/* and the context of its mechanism */
 	kauth_cred_t	rq_cred;	/* NULL for AUTH_NONE */
 	struct mbuf	*rq_nam;	/* peer, as MT_SONAME; may be NULL */
 	uint64_t	rq_connid;	/* the connection; none is used twice */
@@ -144,6 +170,9 @@ struct oncrpc_req {
 	void		*rq_arg;	/* op_arg */
 	XDR		*rq_args;
 	XDR		*rq_res;
+	struct mbuf	*rq_raw;	/* for ONCRPC_RAWREPLY */
+	struct oncrpc_xprt *rq_xprt;
+	void		*rq_xctx;	/* the transport's, of this call */
 };
 
 int	oncrpc_svc_create(const char *, u_int, struct oncrpc_svc **);
@@ -156,7 +185,43 @@ u_int	oncrpc_svc_nxprt(struct oncrpc_svc *);
 bool	oncrpc_svc_alive(struct oncrpc_svc *, uint64_t);
 int	oncrpc_svc_call(struct oncrpc_svc *, uint64_t,
 	    const struct oncrpc_clnt_call *, int);
+int	oncrpc_clnt_call_unix(const char *,
+	    const struct oncrpc_clnt_call *, int);
 int	oncrpc_clnt_call(const struct sockaddr *,
 	    const struct oncrpc_clnt_call *, int);
+
+/*
+ * A server shared by name, so that programs that know nothing of each
+ * other can answer on the same sockets.  The pool only ever grows to
+ * the largest nworkers asked for, which may be 0 for a holder whose
+ * threads come through oncrpc_svc_run().
+ */
+int	oncrpc_svc_hold(const char *, u_int, struct oncrpc_svc **);
+void	oncrpc_svc_rele(struct oncrpc_svc *);
+int	oncrpc_svc_run(struct oncrpc_svc *);
+int	oncrpc_svc_addsock_tag(struct oncrpc_svc *, struct file *,
+	    struct mbuf *, const void *);
+void	oncrpc_svc_closesocks(struct oncrpc_svc *, const void *);
+void	oncrpc_svc_closesocks_for(struct oncrpc_svc *, const void *,
+	    const struct oncrpc_program *);
+
+/* For a program that parses the mbufs of a call itself. */
+void	oncrpc_req_takemsg(struct oncrpc_req *, struct mbuf **, struct mbuf **,
+	    char **);
+void	*oncrpc_req_ctx(struct oncrpc_req *, void *(*)(struct socket *),
+	    void (*)(void *));
+void	oncrpc_req_finish(struct oncrpc_req *, struct mbuf *);
+int	oncrpc_svc_addrdma(struct oncrpc_svc *, struct file *, struct mbuf *);
+void	oncrpc_req_ddp_result(struct oncrpc_req *, u_int, u_int);
+u_int	oncrpc_req_rdma_ird(struct oncrpc_req *);
+
+/* RPC-over-TLS, RFC 9289: the connections handed to the handshake daemon. */
+struct oncrpc_tls_dgram;
+struct oncrpc_tls_event;
+struct oncrpc_tls_params;
+int	oncrpc_tls_wait(uint64_t *, int *, struct oncrpc_tls_event *,
+	    struct oncrpc_tls_dgram *);
+int	oncrpc_tls_done(uint64_t, int, const struct oncrpc_tls_params *);
+bool	oncrpc_req_tls(struct oncrpc_req *, uint8_t *);
 
 #endif /* !_ONCRPC_ONCRPC_H_ */

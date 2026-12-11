@@ -9,7 +9,7 @@ SUBDIR=	ac accton acpitools altq apm apmd arp \
 	dev_mkdb diskpart dumpfs \
 	edquota eeprom emcfanctl envstat etcupdate extattrctl \
 	flashctl fssconfig fstyp fusermount fwctl \
-	gpioctl grfconfig gspa \
+	gpioctl grfconfig gspa gssd \
 	i2cscan ifwatchd inetd installboot intrctl iostat ipwctl irdaattach \
 	isibootd iteconfig \
 	kgmon \
@@ -45,7 +45,7 @@ SUBDIR+= dumplfs
 .endif
 
 .if (${MKNFS} != "no")
-SUBDIR+= mountd nfsd rpc.lockd rpc.pcnfsd rpc.statd
+SUBDIR+= mountd nfsd rpc.lockd rpc.pcnfsd rpc.statd rpc.tlsservd
 .endif
 
 .if (${MKBLUETOOTH} != "no")

@@ -1215,6 +1215,9 @@ nfsv4_acl_set(struct nfsv4_compound *c, struct vnode *vp, kauth_cred_t cred,
 		if (st0 != NFS4_OK)
 			return st0;
 	}
+	st0 = nfsv4_label_set(c, vp, cred);
+	if (st0 != NFS4_OK)
+		return st0;
 	if (acl == NULL)
 		return NFS4_OK;
 	c->c_setacl = NULL;

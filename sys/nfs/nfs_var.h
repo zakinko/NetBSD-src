@@ -326,6 +326,29 @@ struct sys_nfssvc_args;
 int sys_getfh(struct lwp *, const struct sys_getfh_args *, register_t *);
 int sys_nfssvc(struct lwp *, const struct sys_nfssvc_args *, register_t *);
 int nfssvc_addsock(struct file *, struct mbuf *);
+#ifdef NFSSERVER_ONCRPC
+/* nfs_oncrpc.c */
+int nfs_oncrpc_init(void);
+void nfs_oncrpc_fini(void);
+int nfs_oncrpc_addsock(struct file *, struct mbuf *);
+int nfs_oncrpc_run(void);
+void nfs_oncrpc_closesocks(void);
+extern const char nfs_oncrpc_tag[];
+/* nfs_acl.c */
+extern const struct oncrpc_program nfs_acl_program;
+void nfs_acl_init(void);
+void nfs_acl_fini(void);
+/* nfs_srvxattr.c */
+extern int (*const nfsrv_xattr_procs[NFS_NPROCS])(struct nfsrv_descript *,
+	struct nfssvc_sock *, struct lwp *, struct mbuf **);
+int nfsrv_xattr_marked(const nfsrvfh_t *, bool, uint8_t *, size_t *);
+int nfsrv_xattr_mkfh(const nfsrvfh_t *, bool, int, const char *,
+	nfsrvfh_t *);
+int nfsrv_xattr_fhtovp(const nfsrvfh_t *, bool, kauth_cred_t,
+	struct nfssvc_sock *, struct mbuf *, int, struct vnode **, int *,
+	char *, int *, nfsrvfh_t *);
+int nfs_oncrpc_tls(int, void *);
+#endif
 void nfsrv_zapsock(struct nfssvc_sock *);
 void nfsrv_slpderef(struct nfssvc_sock *);
 void nfsrv_init(int);

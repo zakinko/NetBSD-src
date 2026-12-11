@@ -57,6 +57,8 @@ struct blk_fence;
 #define	NFSV4_CB_UP		1
 #define	NFSV4_CB_DOWN		2
 
+#define	NFSV4_PRINCIPAL_MAX	128	/* ONCRPC_GSSD_MAXNAME */
+
 /*
  * How many connections a session remembers, a choice: the oldest goes
  * first, and nothing tells a session that one has closed.  A connection
@@ -98,7 +100,9 @@ struct nfsv4_session {
 	uint32_t	se_nslots;
 	uint32_t	se_cbprog;
 	struct nfsv4_cbsec se_cbsec;
+	struct oncrpc_gssc *se_cbgss;	/* s2.10.8.2: the back handle */
 	uint32_t	se_cbvers;	/* RPC version of calls on it */
+	uint32_t	se_minor;	/* of CREATE_SESSION, for CB_COMPOUND */
 	uint32_t	se_cbseq;	/* of the one slot of the backchannel */
 	bool		se_cbbusy;	/* a call is out on it */
 	char		*se_cbsave;	/* a call with no reply, to resend */
@@ -156,7 +160,16 @@ struct nfsv4_client {
 	uid_t		cl_uid;		/* the principal */
 	uint32_t	cl_pflavor;	/* and its flavour, 4.1 */
 	gid_t		cl_gid;		/* and for callbacks, s3.3.3 */
+	uint32_t	cl_cbservice;	/* RPCSEC_GSS: of SETCLIENTID */
+	char		cl_principal[NFSV4_PRINCIPAL_MAX];
 	uint32_t	cl_flavor;
+	uint32_t	cl_sp4;		/* SP4_*, RFC 8881 s18.35 */
+	struct nfsv4_bitmap cl_enforce;	/* SP4_MACH_CRED: spo_must_enforce */
+	struct nfsv4_bitmap cl_allow;	/* and spo_must_allow */
+	struct gss_ssv	*cl_ssv;	/* SP4_SSV, s2.10.9 */
+	uint32_t	cl_ssvhash;	/* spi_hash_alg, an index of the args */
+	uint32_t	cl_ssvencr;	/* spi_encr_alg */
+	uint32_t	cl_ssvwindow;
 	uint64_t	cl_connid;	/* last connection known to be its */
 	u_int		cl_cbstate;
 	uint32_t	cl_cbgen;	/* of cl_cb, for a call that returns */
@@ -407,6 +420,9 @@ struct nfsv4_state *
 void	nfsv4_cb_probe(struct nfsv4_client *);
 void	nfsv4_cb_reset(struct nfsv4_client *);
 void	nfsv4_cb_recall(struct nfsv4_state *);
+int	nfsv4_cb_offload(uint64_t, const struct nfsv4_fh *,
+	    const struct nfsv4_stateid *, uint32_t, uint64_t, uint32_t,
+	    const struct nfsv4_verifier *);
 void	nfsv4_cb_forget_client(struct nfsv4_client *);
 void	nfsv4_cb_forget_state(struct nfsv4_state *);
 void	nfsv4_cb_notify_lock(const struct nfsv4_lockwait *,

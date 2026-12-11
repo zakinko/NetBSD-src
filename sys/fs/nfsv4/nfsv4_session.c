@@ -58,6 +58,10 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/time.h>
 #include <sys/vnode.h>
 
+#include <oncrpc/gss_mech.h>
+#include <oncrpc/gss_ssv.h>
+#include <oncrpc/oncrpc.h>
+#include <oncrpc/oncrpc_gss.h>
 #include <oncrpc/oncrpc_xdr.h>
 
 #include <fs/nfsv4/nfsv4_var.h>
@@ -162,8 +166,10 @@ session_rele(struct nfsv4_session *se)
 	KASSERT(mutex_owned(&nfsv4_state_lock));
 	KASSERT(se->se_refs > 0);
 
-	if (--se->se_refs != 0)
+	if (--se->se_refs != 0) {
+		cv_broadcast(&nfsv4_state_cv);	/* session_fence() */
 		return;
+	}
 	KASSERT(se->se_gone);
 	for (i = 0; i < se->se_nslots; i++) {
 		if (se->se_slots[i].sl_reply != NULL)
@@ -173,6 +179,8 @@ session_rele(struct nfsv4_session *se)
 	if (se->se_cbsave != NULL)
 		kmem_free(se->se_cbsave, NFSV4_CB_SAVE_MAX);
 	nfsv4_ses_cost -= se->se_cost;
+	if (se->se_cbgss != NULL)
+		oncrpc_gssc_destroy(se->se_cbgss);
 	kmem_free(se, se->se_size);
 }
 
@@ -187,6 +195,40 @@ session_drop(struct nfsv4_session *se)
 	LIST_REMOVE(se, se_hash);
 	LIST_REMOVE(se, se_list);
 	session_rele(se);
+}
+
+/*
+ * RFC 7862 s14.1.4: wait for the COMPOUNDs on a session held by the
+ * caller, other than the caller's own, which are the references above
+ * the table's, the caller's and that of mine.
+ */
+static void
+session_fence(const struct nfsv4_compound *c, struct nfsv4_session *se,
+    u_int mine)
+{
+
+	KASSERT(mutex_owned(&nfsv4_state_lock));
+
+	while (se->se_refs > mine + (se == c->c_sess ? 1 : 0))
+		cv_wait(&nfsv4_state_cv, &nfsv4_state_lock);
+}
+
+/* The same for all the sessions of a client, which stays referenced. */
+static void
+client_fence(const struct nfsv4_compound *c, struct nfsv4_client *cl)
+{
+	struct nfsv4_session *se;
+
+	cl->cl_refs++;
+again:
+	LIST_FOREACH(se, &cl->cl_sessions, se_list) {
+		if (se->se_refs > 2 - (se == c->c_sess ? 0 : 1)) {
+			cv_wait(&nfsv4_state_cv, &nfsv4_state_lock);
+			goto again;
+		}
+	}
+	cl->cl_refs--;
+	cv_broadcast(&nfsv4_state_cv);
 }
 
 void
@@ -220,9 +262,14 @@ session_cbconn(struct nfsv4_session *se)
 	for (i = 0; i < se->se_nconn; i++) {
 		if (!nfsv4_conn_alive(se->se_conns[i].sc_id))
 			continue;
-		/* s2.10.8.2: with no flavor offered, no call can be made. */
+		/*
+		 * s2.10.8.2: with no flavor offered, no call can be made.
+		 * cs_any is of AUTH_NONE and AUTH_SYS only; a session whose
+		 * one flavor was RPCSEC_GSS was never called before se_cbgss
+		 * was looked at here.
+		 */
 		if ((se->se_conns[i].sc_dir & CDFS4_BACK) != 0 && id == 0 &&
-		    se->se_cbsec.cs_any)
+		    (se->se_cbsec.cs_any || se->se_cbgss != NULL))
 			id = se->se_conns[i].sc_id;
 		se->se_conns[n++] = se->se_conns[i];
 	}
@@ -489,6 +536,7 @@ nfsv4_op_sequence(struct nfsv4_compound *c, union nfsv4_args *a)
 
 	if (c->c_seqstatus != NFS4_OK)
 		return c->c_seqstatus;
+	c->c_seqargs = *sa;
 	return nfsv4_xdr_sessionid(c->c_rx, &sa->sessionid) &&
 	    xdr_u_int32_t(c->c_rx, &sa->sequenceid) &&
 	    xdr_u_int32_t(c->c_rx, &sa->slotid) &&
@@ -552,19 +600,239 @@ put_impl(XDR *x)
 	    xdr_u_int64_t(x, &zero64) && xdr_u_int32_t(x, &zero);
 }
 
-/* EXCHANGE_ID4resok, s18.35.2. */
+static bool op_in(const struct nfsv4_bitmap *, uint32_t);
+static bool ssv_cred_is(const struct nfsv4_compound *,
+    const struct nfsv4_client *);
+
+/*
+ * The machine credential of SP4_MACH_CRED, s18.35.3: the principal and
+ * the GSS mechanism of the EXCHANGE_ID, which was sent with integrity or
+ * privacy.  The mechanism is always Kerberos V5 here, the one RPCSEC_GSS
+ * has, so the principal and the service are what is compared.
+ */
+static bool
+mach_cred_is(const struct nfsv4_compound *c, const struct nfsv4_client *cl)
+{
+	const struct oncrpc_req *rq = c->c_rq;
+
+	return rq->rq_flavor == RPCSEC_GSS &&
+	    (rq->rq_secflavor == RPCSEC_GSS_KRB5I ||
+	    rq->rq_secflavor == RPCSEC_GSS_KRB5P) &&
+	    rq->rq_principal != NULL &&
+	    strcmp(rq->rq_principal, cl->cl_principal) == 0;
+}
+
+/* The principal of a client record, s18.35.4: its machine credential if any. */
+static bool
+client_same_principal(const struct nfsv4_compound *c,
+    const struct nfsv4_client *cl)
+{
+
+	if (cl->cl_sp4 == SP4_MACH_CRED)
+		return mach_cred_is(c, cl);
+	/*
+	 * s18.35.3: the machine credential of SP4_SSV too, and with
+	 * EXCHANGE_ID in spo_must_allow the SSV principal also, s18.35.4.
+	 */
+	if (cl->cl_sp4 == SP4_SSV)
+		return mach_cred_is(c, cl) ||
+		    (ssv_cred_is(c, cl) && op_in(&cl->cl_allow,
+		    NFSV4_OP_EXCHANGE_ID));
+	return cl->cl_uid == nfsv4_client_principal(c);
+}
+
+/* The SSV credential of SP4_SSV: an RPCSEC_GSS handle of its SSV. */
+static bool
+ssv_cred_is(const struct nfsv4_compound *c, const struct nfsv4_client *cl)
+{
+	const struct oncrpc_req *rq = c->c_rq;
+
+	return cl->cl_ssv != NULL && rq->rq_flavor == RPCSEC_GSS &&
+	    rq->rq_gssctx == cl->cl_ssv &&
+	    (rq->rq_secflavor == RPCSEC_GSS_KRB5I ||
+	    rq->rq_secflavor == RPCSEC_GSS_KRB5P);
+}
+
+static bool
+op_in(const struct nfsv4_bitmap *bm, uint32_t op)
+{
+
+	return op / 32 < bm->bm_n && op / 32 < NFSV4_BITMAP_WORDS &&
+	    (bm->bm_w[op / 32] & (1U << (op % 32))) != 0;
+}
+
+/* s18.35.3: the part of spo_must_allow the server grants; see the caller. */
+static void
+allow_grant(struct nfsv4_bitmap *bm)
+{
+	static const uint32_t ok[] = {
+		NFSV4_OP_CLOSE, NFSV4_OP_OPEN_DOWNGRADE, NFSV4_OP_LOCKU,
+		NFSV4_OP_DELEGRETURN, NFSV4_OP_TEST_STATEID,
+		NFSV4_OP_FREE_STATEID, NFSV4_OP_SECINFO,
+		NFSV4_OP_SECINFO_NO_NAME, NFSV4_OP_EXCHANGE_ID,
+	};
+	struct nfsv4_bitmap g;
+	size_t i;
+
+	memset(&g, 0, sizeof(g));
+	for (i = 0; i < __arraycount(ok); i++)
+		if (op_in(bm, ok[i])) {
+			g.bm_w[ok[i] / 32] |= 1U << (ok[i] % 32);
+			if (g.bm_n <= ok[i] / 32)
+				g.bm_n = ok[i] / 32 + 1;
+		}
+	*bm = g;
+}
+
+/*
+ * s18.35.3: an operation of spo_must_enforce under another credential.
+ * The error is NFS4ERR_WRONG_CRED, s15.1.6.4, which s15.2 lists for most
+ * of the operations of the set; for BIND_CONN_TO_SESSION, BACKCHANNEL_CTL
+ * and SET_SSV the RFC lists no error of the kind, and the same one is
+ * used.
+ */
+uint32_t
+nfsv4_mach_check(const struct nfsv4_compound *c, const struct nfsv4_client *cl,
+    uint32_t op)
+{
+
+	if (cl == NULL || cl->cl_sp4 == SP4_NONE ||
+	    !op_in(&cl->cl_enforce, op))
+		return NFS4_OK;
+	if (cl->cl_sp4 == SP4_MACH_CRED)
+		return mach_cred_is(c, cl) ? NFS4_OK : NFS4ERR_WRONG_CRED;
+	/*
+	 * SP4_SSV: the SSV credential, but the CREATE_SESSION that confirms
+	 * the client ID, which MUST be let come with the machine
+	 * credential, s18.35.3, as there is no SSV before it.
+	 */
+	if (ssv_cred_is(c, cl))
+		return NFS4_OK;
+	if (op == NFSV4_OP_CREATE_SESSION && !cl->cl_confirmed &&
+	    mach_cred_is(c, cl))
+		return NFS4_OK;
+	return NFS4ERR_WRONG_CRED;
+}
+
+/* The SSV of a client going away: its handles are of no use any more. */
+void
+nfsv4_ssv_forget(struct nfsv4_client *cl)
+{
+
+	gss_ssv_kill(cl->cl_ssv);
+	gss_ssv_rele(cl->cl_ssv);
+	cl->cl_ssv = NULL;
+}
+
+/*
+ * The RPCSEC_GSS element of callback_sec_parms4, s18.36.3 and s18.33.3:
+ * NFS4ERR_NOENT if the server has no context for the fore handle.  A
+ * handle of the client too long to keep, or a service out of range,
+ * cannot be used, and the other flavors offered are then left.
+ */
+static uint32_t
+cbsec_gss(const struct nfsv4_cbsec *cs, struct oncrpc_gssc **gcp)
+{
+	int error;
+
+	*gcp = NULL;
+	if (!cs->cs_gss)
+		return NFS4_OK;
+	if (cs->cs_hsrvlen == UINT32_MAX)
+		return NFS4ERR_NOENT;
+	if (cs->cs_hclilen == UINT32_MAX)
+		return cs->cs_any ? NFS4_OK : NFS4ERR_INVAL;
+	error = oncrpc_gssc_back(cs->cs_hsrv, cs->cs_hsrvlen, cs->cs_hcli,
+	    cs->cs_hclilen, cs->cs_gsssvc, gcp);
+	if (error == ENOENT)
+		return NFS4ERR_NOENT;
+	if (error != 0)
+		return cs->cs_any ? NFS4_OK : NFS4ERR_INVAL;
+	return NFS4_OK;
+}
+
+/* What EXCHANGE_ID answers of the state protection, s18.35.2. */
+struct ex_prot {
+	uint32_t	ep_how;
+	struct nfsv4_bitmap ep_enforce;
+	struct nfsv4_bitmap ep_allow;
+	struct gss_ssv	*ep_ssv;	/* SP4_SSV: held */
+	uint32_t	ep_hash;	/* spi_hash_alg */
+	uint32_t	ep_encr;	/* spi_encr_alg */
+	uint32_t	ep_window;
+};
+
+/* The most RPCSEC_GSS handles of SP4_SSV one EXCHANGE_ID makes; a choice. */
+#define	NFSV4_SSV_HANDLES	8
+
+static void
+ex_prot_of(const struct nfsv4_client *cl, struct ex_prot *ep)
+{
+
+	ep->ep_how = cl->cl_sp4;
+	ep->ep_enforce = cl->cl_enforce;
+	ep->ep_allow = cl->cl_allow;
+	ep->ep_ssv = cl->cl_ssv;
+	if (ep->ep_ssv != NULL)
+		gss_ssv_hold(ep->ep_ssv);
+	ep->ep_hash = cl->cl_ssvhash;
+	ep->ep_encr = cl->cl_ssvencr;
+	ep->ep_window = cl->cl_ssvwindow;
+}
+
+/*
+ * EXCHANGE_ID4resok, s18.35.2.  For SP4_SSV the handles are made here,
+ * nhandles of them, as making them sleeps and the state lock is not
+ * held.
+ */
 static uint32_t
 exchange_reply(struct nfsv4_compound *c, uint64_t id, uint32_t seq,
-    uint32_t flags, bool ds)
+    uint32_t flags, bool ds, struct ex_prot *ep, uint32_t nhandles)
 {
+	uint8_t handles[NFSV4_SSV_HANDLES][ONCRPC_GSS_HANDLELEN];
+	uint32_t i, made = 0, len, hlen = ONCRPC_GSS_HANDLELEN;
 	uint64_t minor = 0;
-	uint32_t none = SP4_NONE;
 	XDR *x = c->c_rx;
+	uint32_t st = NFS4_OK;
 
-	return xdr_u_int64_t(x, &id) && xdr_u_int32_t(x, &seq) &&
-	    xdr_u_int32_t(x, &flags) && xdr_u_int32_t(x, &none) &&
-	    xdr_u_int64_t(x, &minor) &&
-	    put_owner(x, ds) &&
+	if (ep->ep_how == SP4_SSV && nhandles > 0) {
+		u_int m;
+
+		(void)oncrpc_gss_ssv_handles(ep->ep_ssv, c->c_rq->rq_cred,
+		    c->c_rq->rq_principal, MIN(nhandles, NFSV4_SSV_HANDLES),
+		    handles, &m);
+		made = m;
+		/* s18.35.3: at least one when one is asked for, MUST. */
+		if (made == 0)
+			st = NFS4ERR_SERVERFAULT;
+	}
+	if (st == NFS4_OK &&
+	    (!xdr_u_int64_t(x, &id) || !xdr_u_int32_t(x, &seq) ||
+	    !xdr_u_int32_t(x, &flags) || !xdr_u_int32_t(x, &ep->ep_how)))
+		st = NFS4ERR_RESOURCE;
+	/* state_protect4_r: spr_mach_ops, or ssv_prot_info4 */
+	if (st == NFS4_OK && ep->ep_how != SP4_NONE &&
+	    (!nfsv4_xdr_bitmap(x, &ep->ep_enforce) ||
+	    !nfsv4_xdr_bitmap(x, &ep->ep_allow)))
+		st = NFS4ERR_RESOURCE;
+	if (st == NFS4_OK && ep->ep_how == SP4_SSV) {
+		len = gss_ssv_len(ep->ep_ssv);
+		if (!xdr_u_int32_t(x, &ep->ep_hash) ||
+		    !xdr_u_int32_t(x, &ep->ep_encr) ||
+		    !xdr_u_int32_t(x, &len) ||
+		    !xdr_u_int32_t(x, &ep->ep_window) ||
+		    !xdr_u_int32_t(x, &made))
+			st = NFS4ERR_RESOURCE;
+		for (i = 0; st == NFS4_OK && i < made; i++)
+			if (!xdr_u_int32_t(x, &hlen) ||
+			    !xdr_opaque(x, (char *)handles[i], hlen))
+				st = NFS4ERR_RESOURCE;
+	}
+	if (ep->ep_ssv != NULL)
+		gss_ssv_rele(ep->ep_ssv);
+	if (st != NFS4_OK)
+		return st;
+	return xdr_u_int64_t(x, &minor) && put_owner(x, ds) &&
 	    put_hostname(x) && put_impl(x) ? NFS4_OK : NFS4ERR_RESOURCE;
 }
 
@@ -596,6 +864,53 @@ nfsv4_client_reclaimed(const struct nfsv4_client *cl)
 	    (nfsv4_no_reclaim_complete_ok && !nfsv4_grace_active());
 }
 
+/*
+ * s18.35.3: the hash and the cipher of SP4_SSV, as indexes of the lists
+ * offered.  id-sha1 is not chosen while another will do, nor a pair the
+ * RFC says SHOULD NOT be, while another will; a pair it says MUST NOT
+ * be never is (Table 21, and the key no longer than the hash).
+ */
+static uint32_t
+ssv_choose(const struct nfsv4_args_exchange_id *ea, uint32_t *hip,
+    uint32_t *eip, int *hp, int *ep)
+{
+	uint32_t i, j, nh = MIN(ea->nhash, NFSV4_SSV_ALGS);
+	uint32_t ne = MIN(ea->nencr, NFSV4_SSV_ALGS);
+	bool anyh = false;
+	int pass, h, e;
+
+	if (ea->nhash == 0 || ea->nencr == 0)
+		return NFS4ERR_INVAL;
+	for (pass = 0; pass < 3; pass++) {
+		for (i = 0; i < nh; i++) {
+			h = gss_ssv_hash_byoid(ea->hash[i].o_data,
+			    ea->hash[i].o_len);
+			if (h < 0)
+				continue;
+			anyh = true;
+			if (pass == 0 && h == GSS_SSV_SHA1)
+				continue;
+			for (j = 0; j < ne; j++) {
+				e = gss_ssv_encr_byoid(ea->encr[j].o_data,
+				    ea->encr[j].o_len);
+				if (e < 0)
+					continue;
+				if (!gss_ssv_pair_ok(h, e, pass < 2))
+					continue;
+				*hip = i;
+				*eip = j;
+				*hp = h;
+				*ep = e;
+				return NFS4_OK;
+			}
+		}
+	}
+	if (!anyh)
+		return NFS4ERR_HASH_ALG_UNSUPP;
+	/* No cipher known, or none that may go with a hash known. */
+	return NFS4ERR_ENCR_ALG_UNSUPP;
+}
+
 /* The numbered cases of s18.35.4 are marked. */
 uint32_t
 nfsv4_op_exchange_id(struct nfsv4_compound *c, union nfsv4_args *a)
@@ -606,21 +921,48 @@ nfsv4_op_exchange_id(struct nfsv4_compound *c, union nfsv4_args *a)
 	/* s18.35.3: referrals and migration can both be seen here. */
 	uint32_t flags = EXCHGID4_FLAG_SUPP_MOVED_REFER |
 	    EXCHGID4_FLAG_SUPP_MOVED_MIGR;
-	uint32_t seq, st, role;
+	uint32_t seq, st, role, argflags, hi = 0, ei = 0;
 	/* The bit of EXCHGID4_FLAG_SUPP_EXT_WHO, or 0: not defined here */
 	uint32_t ext = nfsv4_exchid_extwho;
 	uint64_t id;
 	bool same_verf, same_uid, pnfs;
+	struct gss_ssv *gs = NULL;
+	struct ex_prot ep;
+	int h, e;
 	/* s2.10.5: the data server's own server owner, its own records */
 	bool ds = nfsv4_layout_ds_conn(c->c_rq->rq_so);
 
 	/* s18.35.3 */
-	if ((ea->flags & ~(EXCHGID4_ARG_FLAGS | ext)) != 0)
+	argflags = EXCHGID4_ARG_FLAGS | ext;
+	/* RFC 7862 s14.1.4: whether it was asked for or not. */
+	if (c->c_minor >= 2) {
+		argflags |= EXCHGID4_FLAG_SUPP_FENCE_OPS;
+		flags |= EXCHGID4_FLAG_SUPP_FENCE_OPS;
+	}
+	if ((ea->flags & ~argflags) != 0)
 		return NFS4ERR_INVAL;
-	/* s18.35.3: the others MUST be sent with RPCSEC_GSS. */
-	if (ea->how != SP4_NONE)
+	/*
+	 * s18.35.3: SP4_MACH_CRED and SP4_SSV MUST come with RPCSEC_GSS
+	 * and integrity or privacy; the RFC names no error for a client
+	 * that does not, and the argument is taken for invalid.
+	 */
+	if (ea->how != SP4_NONE &&
+	    (c->c_rq->rq_flavor != RPCSEC_GSS ||
+	    (c->c_rq->rq_secflavor != RPCSEC_GSS_KRB5I &&
+	    c->c_rq->rq_secflavor != RPCSEC_GSS_KRB5P)))
 		return NFS4ERR_INVAL;
+	if (ea->how == SP4_SSV) {
+		/* s18.35.3: ssp_window 0 is NFS4ERR_INVAL, MUST. */
+		if (ea->ssv_window == 0)
+			return NFS4ERR_INVAL;
+		st = ssv_choose(ea, &hi, &ei, &h, &e);
+		if (st != NFS4_OK)
+			return st;
+		if (gss_ssv_create(h, e, ea->ssv_window, &gs) != 0)
+			return NFS4ERR_SERVERFAULT;
+	}
 
+	memset(&ep, 0, sizeof(ep));
 	n = kmem_zalloc(sizeof(*n), KM_SLEEP);
 	mutex_enter(&nfsv4_state_lock);
 	/* s13.1: the roles, MDS and DS together while pNFS is on. */
@@ -639,10 +981,12 @@ nfsv4_op_exchange_id(struct nfsv4_compound *c, union nfsv4_args *a)
 	 * s18.35.4: the principal is the flavour as well as the id.  By the
 	 * id alone AUTH_NONE, AUTH_SYS and a GSS name mapped to the same uid
 	 * were one, and an EXCHANGE_ID in another flavour took over a client
-	 * with state instead of meeting NFS4ERR_CLID_INUSE.
+	 * with state instead of meeting NFS4ERR_CLID_INUSE.  s18.35.3: under
+	 * state protection, the same machine credential.
 	 */
-	same_uid = conf != NULL && conf->cl_uid == uid &&
-	    conf->cl_pflavor == c->c_rq->rq_flavor;
+	same_uid = conf != NULL && client_same_principal(c, conf) &&
+	    (conf->cl_sp4 != SP4_NONE ||
+	    conf->cl_pflavor == c->c_rq->rq_flavor);
 
 	if ((ea->flags & EXCHGID4_FLAG_UPD_CONFIRMED_REC_A) != 0) {
 		if (conf == NULL)
@@ -655,10 +999,17 @@ nfsv4_op_exchange_id(struct nfsv4_compound *c, union nfsv4_args *a)
 			goto existing;			/* 6 */
 		mutex_exit(&nfsv4_state_lock);
 		kmem_free(n, sizeof(*n));
+		if (gs != NULL)
+			gss_ssv_rele(gs);
 		return st;
 	}
 	if (conf != NULL && same_verf && same_uid) {	/* 2 */
 existing:
+		/*
+		 * s18.35.3: the protection of a confirmed client ID does
+		 * not change; another EXCHANGE_ID of SP4_SSV makes it more
+		 * handles.
+		 */
 		id = conf->cl_id;
 		seq = conf->cl_csseq + 1;
 		/*
@@ -674,9 +1025,23 @@ existing:
 		    EXCHGID4_FLAG_USE_PNFS_DS : conf->cl_pnfs ?
 		    EXCHGID4_FLAG_USE_PNFS_MDS | EXCHGID4_FLAG_USE_PNFS_DS :
 		    EXCHGID4_FLAG_USE_NON_PNFS);
+		ex_prot_of(conf, &ep);
 		mutex_exit(&nfsv4_state_lock);
 		kmem_free(n, sizeof(*n));
-		return exchange_reply(c, id, seq, flags, ds);
+		if (gs != NULL)
+			gss_ssv_rele(gs);
+		return exchange_reply(c, id, seq, flags, ds, &ep,
+		    ea->how == SP4_SSV && ep.ep_how == SP4_SSV ?
+		    ea->ssv_nhandles : 0);
+	}
+	/* RFC 7862 s14.1.4: a new verifier waits for what is in progress. */
+	if (conf != NULL && !same_verf && c->c_minor >= 2) {
+		client_fence(c, conf);
+		conf = nfsv4_client_find(ea->id, ea->idlen, true, 1, ds);
+		unconf = nfsv4_client_find(ea->id, ea->idlen, false, 1, ds);
+		same_uid = conf != NULL && client_same_principal(c, conf) &&
+		    (conf->cl_sp4 != SP4_NONE ||
+		    conf->cl_pflavor == c->c_rq->rq_flavor);
 	}
 	if (conf != NULL && !same_uid) {		/* 3 */
 		if (!conf->cl_expired && time_uptime <= conf->cl_expire &&
@@ -684,6 +1049,8 @@ existing:
 		    !LIST_EMPTY(&conf->cl_sessions))) {
 			mutex_exit(&nfsv4_state_lock);
 			kmem_free(n, sizeof(*n));
+			if (gs != NULL)
+				gss_ssv_rele(gs);
 			return NFS4ERR_CLID_INUSE;
 		}
 		nfsv4_client_retire(conf);
@@ -706,13 +1073,42 @@ existing:
 	flags |= role;
 	n->cl_idlen = ea->idlen;
 	memcpy(n->cl_idstr, ea->id, ea->idlen);
+	n->cl_flavor = c->c_rq->rq_flavor;
+	if (n->cl_flavor == RPCSEC_GSS && c->c_rq->rq_principal != NULL)
+		strlcpy(n->cl_principal, c->c_rq->rq_principal,
+		    sizeof(n->cl_principal));
+	/*
+	 * s18.35.3: the server's lists.  Every operation asked to be
+	 * enforced is, which includes those of the set the RFC says MUST
+	 * be.  spo_must_allow is a subset of what was asked, which the
+	 * server may return.  A client sends an operation of the set under
+	 * its machine credential in place of the user's, and here that
+	 * credential maps to uid 0 and then -maproot, so WRITE and COMMIT,
+	 * which are checked against the file's permissions, failed with
+	 * EACCES on a Linux 4.1 mount once granted.  Only the operations
+	 * whose authority is the stateid or the client record are granted.
+	 */
+	n->cl_sp4 = ea->how;
+	n->cl_enforce = ea->must_enforce;
+	n->cl_allow = ea->must_allow;
+	allow_grant(&n->cl_allow);
+	if (ea->how == SP4_SSV) {
+		n->cl_ssv = gs;			/* the reference passes */
+		gs = NULL;
+		n->cl_ssvhash = hi;
+		n->cl_ssvencr = ei;
+		/* s18.35.3: at least one, at most ssp_window. */
+		n->cl_ssvwindow = MIN(ea->ssv_window, GSS_SSV_MAXWINDOW);
+	}
+	ex_prot_of(n, &ep);
 	seq = 1;
 	/* s18.36.4: the slot, and a contrived reply in it. */
 	n->cl_csseq = seq - 1;
 	n->cl_csstatus = NFS4ERR_SEQ_MISORDERED;
 	(void)nfsv4_client_insert(n);
 	mutex_exit(&nfsv4_state_lock);
-	return exchange_reply(c, id, seq, flags, ds);
+	return exchange_reply(c, id, seq, flags, ds, &ep,
+	    ea->how == SP4_SSV ? ea->ssv_nhandles : 0);
 }
 
 static uint32_t
@@ -722,16 +1118,34 @@ min32(uint32_t a, uint32_t b)
 	return a < b ? a : b;
 }
 
+/*
+ * ca_rdma_ird, s18.36.2: the server "MAY decrease this value, but MUST
+ * NOT increase it", so with ird the depth of the connection's transport
+ * it is the lesser of the two; and none on a connection with no RDMA,
+ * or where the client offered none.
+ */
+static void
+cs_ird(struct nfsv4_chanattrs *ca, u_int ird)
+{
+
+	if (ca->ca_nird == 0 || ird == 0) {
+		ca->ca_nird = 0;
+		return;
+	}
+	ca->ca_ird = min32(ca->ca_ird, ird);
+}
+
 /* Fill in cl_csreply; the room for it is counted in nfsv4_state.h. */
 static void
 cs_reply(struct nfsv4_client *cl, struct nfsv4_session *se, uint32_t seq,
     uint32_t flags, const struct nfsv4_chanattrs *fore,
-    const struct nfsv4_chanattrs *back)
+    const struct nfsv4_chanattrs *back, u_int ird)
 {
 	struct nfsv4_chanattrs f = *fore, b = *back;
 	XDR x;
 
-	f.ca_nird = b.ca_nird = 0;
+	cs_ird(&f, ird);
+	cs_ird(&b, ird);
 	f.ca_headerpad = b.ca_headerpad = 0;
 	xdrmem_create(&x, cl->cl_csreply, sizeof(cl->cl_csreply), XDR_ENCODE);
 	(void)nfsv4_xdr_sessionid(&x, &se->se_id);
@@ -749,9 +1163,10 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	const struct nfsv4_args_create_session *ca = &a->create_session;
 	struct nfsv4_client *cl, *old;
 	struct nfsv4_session *se;
+	struct oncrpc_gssc *gc;
 	struct nfsv4_chanattrs fore = ca->fore;
 	char reply[NFSV4_CSREPLY_MAX];
-	uint32_t st, flags, nslots;
+	uint32_t st, gst, flags, nslots;
 	u_int len = 0;
 	size_t size, cost;
 
@@ -774,6 +1189,8 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	fore.ca_maxreqs = nslots;
 	size = session_size(nslots);
 	se = kmem_zalloc(size, KM_SLEEP);
+	/* The answer is for phase 4; it sleeps, so it is had first. */
+	gst = cbsec_gss(&ca->sec, &gc);
 
 	mutex_enter(&nfsv4_state_lock);
 	/* 1 */
@@ -795,14 +1212,19 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	}
 	cl->cl_csseq = ca->sequence;
 	cl->cl_cslen = 0;
-	/* 3: once confirmed, the principal is not compared. */
-	if (!cl->cl_confirmed && cl->cl_uid != nfsv4_client_principal(c)) {
+	/*
+	 * 3: once confirmed, the principal is not compared, but for
+	 * SP4_MACH_CRED, whose machine credential is, s18.35.3, by
+	 * spo_must_enforce as for any operation.
+	 */
+	if ((!cl->cl_confirmed && !client_same_principal(c, cl)) ||
+	    nfsv4_mach_check(c, cl, NFSV4_OP_CREATE_SESSION) != NFS4_OK) {
 		st = cl->cl_csstatus = NFS4ERR_CLID_INUSE;
 		goto out;
 	}
-	/* 4; s18.36.3, there being no RPCSEC_GSS handle at all. */
-	if (ca->sec.cs_gss) {
-		st = cl->cl_csstatus = NFS4ERR_NOENT;
+	/* 4; s18.36.3 */
+	if (gst != NFS4_OK) {
+		st = cl->cl_csstatus = gst;
 		goto out;
 	}
 	cost = nslots * (size_t)fore.ca_maxcached;
@@ -815,6 +1237,9 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 		old = nfsv4_client_find(cl->cl_idstr, cl->cl_idlen, true, 1,
 		    cl->cl_ds);
 		cl->cl_confirmed = true;
+		/* s18.35.3: the handles of SP4_SSV are usable from now. */
+		if (cl->cl_ssv != NULL)
+			gss_ssv_confirm(cl->cl_ssv);
 	}
 	cl->cl_expire = time_uptime + NFSV4_LEASE;
 
@@ -830,9 +1255,12 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	se->se_nslots = nslots;
 	se->se_cbprog = ca->cb_program;
 	se->se_cbsec = ca->sec;
+	se->se_cbgss = gc;
+	gc = NULL;
 	se->se_cbseq = 1;		/* s18.36.3 */
 	/* s18.36.3 and its errata 2291; see nfsv4_cb.c. */
 	se->se_cbvers = nfsv4_cb_vers4 ? NFSV4_VERSION : 1;
+	se->se_minor = c->c_minor;
 	se->se_cost = cost;
 	nfsv4_ses_cost += cost;
 	flags = ca->flags & CREATE_SESSION4_FLAG_CONN_BACK_CHAN;
@@ -842,7 +1270,8 @@ nfsv4_op_create_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	    se_hash);
 	LIST_INSERT_HEAD(&cl->cl_sessions, se, se_list);
 
-	cs_reply(cl, se, ca->sequence, flags, &fore, &ca->back);
+	cs_reply(cl, se, ca->sequence, flags, &fore, &ca->back,
+	    oncrpc_req_rdma_ird(c->c_rq));
 	st = cl->cl_csstatus = NFS4_OK;
 	len = cl->cl_cslen;
 	memcpy(reply, cl->cl_csreply, len);
@@ -856,6 +1285,8 @@ out:
 	mutex_exit(&nfsv4_state_lock);
 	if (se != NULL)
 		kmem_free(se, size);
+	if (gc != NULL)		/* not taken by the session */
+		oncrpc_gssc_destroy(gc);
 	if (st == NFS4_OK && !XDR_PUTBYTES(c->c_rx, reply, len))
 		return NFS4ERR_RESOURCE;
 	return st;
@@ -871,12 +1302,20 @@ nfsv4_op_destroy_session(struct nfsv4_compound *c, union nfsv4_args *a)
 	se = session_find(&a->sessionid.sessionid);
 	if (se == NULL)
 		st = NFS4ERR_BADSESSION;
+	else if ((st = nfsv4_mach_check(c, se->se_client,
+	    NFSV4_OP_DESTROY_SESSION)) != NFS4_OK)
+		/* s18.35.3 */;
 	else if (session_conn(se, c->c_rq->rq_connid) == NULL)
 		st = NFS4ERR_CONN_NOT_BOUND_TO_SESSION;	/* s18.37.3 */
 	else if (se == c->c_sess && c->c_opi + 1 != c->c_numops)
 		st = NFS4ERR_NOT_ONLY_OP;		/* s18.37.3 */
-	else
+	else {
+		/* Taken from the table first, so no more can come. */
+		se->se_refs++;
 		session_drop(se);
+		session_fence(c, se, 1);
+		session_rele(se);
+	}
 	mutex_exit(&nfsv4_state_lock);
 	return st;
 }
@@ -891,6 +1330,9 @@ nfsv4_op_destroy_clientid(struct nfsv4_compound *c, union nfsv4_args *a)
 	cl = nfsv4_client_byid41(a->clientid.clientid);
 	if (cl == NULL)
 		st = NFS4ERR_STALE_CLIENTID;
+	else if ((st = nfsv4_mach_check(c, cl, NFSV4_OP_DESTROY_CLIENTID)) !=
+	    NFS4_OK)
+		/* s18.35.3 */;
 	else if (cl == c->c_client || cl->cl_refs != 0 ||
 	    !LIST_EMPTY(&cl->cl_sessions) || nfsv4_client_busy(cl))
 		st = NFS4ERR_CLIENTID_BUSY;		/* s18.50.3 */
@@ -928,6 +1370,9 @@ nfsv4_op_bind_conn(struct nfsv4_compound *c, union nfsv4_args *a)
 	se = session_find(&ba->sessionid);
 	if (se == NULL)
 		st = NFS4ERR_BADSESSION;
+	else if ((st = nfsv4_mach_check(c, se->se_client,
+	    NFSV4_OP_BIND_CONN_TO_SESSION)) != NFS4_OK)
+		/* s18.35.3 */;
 	else if ((sc = session_conn(se, c->c_rq->rq_connid)) == NULL)
 		session_conn_add(se, c->c_rq->rq_connid, dir);
 	else if (ba->dir == CDFC4_FORE_OR_BOTH &&
@@ -948,26 +1393,82 @@ nfsv4_op_bind_conn(struct nfsv4_compound *c, union nfsv4_args *a)
 	    NFS4_OK : NFS4ERR_RESOURCE;
 }
 
-/* s18.33.3; no RPCSEC_GSS handle exists. */
+/*
+ * s18.33.3.  A new back handle takes the old one's place: the RFC has
+ * handles added, and the server free to use any of those offered,
+ * s2.10.8.2, so keeping the latest is one such use.
+ */
 uint32_t
 nfsv4_op_backchannel_ctl(struct nfsv4_compound *c, union nfsv4_args *a)
 {
+	struct oncrpc_gssc *gc, *old = NULL;
+	uint32_t st;
 
-	if (a->backchannel_ctl.sec.cs_gss)
-		return NFS4ERR_NOENT;
+	st = cbsec_gss(&a->backchannel_ctl.sec, &gc);
+	if (st != NFS4_OK)
+		return st;
 	mutex_enter(&nfsv4_state_lock);
 	c->c_sess->se_cbprog = a->backchannel_ctl.cb_program;
 	c->c_sess->se_cbsec = a->backchannel_ctl.sec;
+	if (gc != NULL) {
+		old = c->c_sess->se_cbgss;
+		c->c_sess->se_cbgss = gc;
+	}
 	mutex_exit(&nfsv4_state_lock);
+	if (old != NULL)
+		oncrpc_gssc_destroy(old);
 	return NFS4_OK;
 }
 
-/* s18.47.3: only for SP4_SSV, which is not accepted. */
+/* s18.47.3 and s18.47.4 */
 uint32_t
 nfsv4_op_set_ssv(struct nfsv4_compound *c, union nfsv4_args *a)
 {
+	const struct nfsv4_args_set_ssv *sa = &a->set_ssv;
+	const struct nfsv4_args_sequence *q = &c->c_seqargs;
+	uint8_t din[NFS4_SESSIONID_SIZE + 16], dout[4 + NFS4_SESSIONID_SIZE + 20];
+	uint8_t rd[GSS_SSV_MAXHASH];
+	struct gss_ssv *gs;
+	size_t rdlen;
+	uint32_t st, rl;
+	int error;
 
-	return NFS4ERR_INVAL;
+	/* SET_SSV MUST follow SEQUENCE, which op_position() sees to. */
+	mutex_enter(&nfsv4_state_lock);
+	gs = c->c_client != NULL ? c->c_client->cl_ssv : NULL;
+	if (gs != NULL)
+		gss_ssv_hold(gs);
+	mutex_exit(&nfsv4_state_lock);
+	if (gs == NULL)
+		return NFS4ERR_INVAL;	/* not SP4_SSV, s18.47.3 */
+
+	/* ssa_digest_input4 { SEQUENCE4args } */
+	memcpy(din, q->sessionid.sid_data, NFS4_SESSIONID_SIZE);
+	be32enc(din + NFS4_SESSIONID_SIZE, q->sequenceid);
+	be32enc(din + NFS4_SESSIONID_SIZE + 4, q->slotid);
+	be32enc(din + NFS4_SESSIONID_SIZE + 8, q->highest_slotid);
+	be32enc(din + NFS4_SESSIONID_SIZE + 12, q->cachethis);
+	/* ssr_digest_input4 { SEQUENCE4res }, as nfsv4_op_sequence() put it */
+	be32enc(dout, NFS4_OK);
+	memcpy(dout + 4, q->sessionid.sid_data, NFS4_SESSIONID_SIZE);
+	be32enc(dout + 4 + NFS4_SESSIONID_SIZE, q->sequenceid);
+	be32enc(dout + 8 + NFS4_SESSIONID_SIZE, q->slotid);
+	be32enc(dout + 12 + NFS4_SESSIONID_SIZE, c->c_maxslot);
+	be32enc(dout + 16 + NFS4_SESSIONID_SIZE, c->c_maxslot);
+	be32enc(dout + 20 + NFS4_SESSIONID_SIZE, c->c_seqflags);
+
+	error = gss_ssv_set(gs, sa->ssv, sa->ssvlen, din, sizeof(din),
+	    sa->digest, sa->diglen, dout, sizeof(dout), rd, &rdlen);
+	gss_ssv_rele(gs);
+	if (error == EAUTH)
+		return NFS4ERR_BAD_SESSION_DIGEST;	/* s18.47.4 */
+	if (error != 0)
+		return NFS4ERR_INVAL;
+	rl = rdlen;
+	st = xdr_u_int32_t(c->c_rx, &rl) &&
+	    xdr_opaque(c->c_rx, (char *)rd, rl) ? NFS4_OK : NFS4ERR_RESOURCE;
+	explicit_memset(rd, 0, sizeof(rd));
+	return st;
 }
 
 /* s18.51.3, and s18.51.4 on a per-fs one: no migration, so it is ignored. */

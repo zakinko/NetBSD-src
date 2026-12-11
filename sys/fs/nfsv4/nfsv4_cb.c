@@ -59,6 +59,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <netinet/in.h>
 
+#include <oncrpc/oncrpc_gss.h>
+
 #include <fs/nfsv4/nfsv4_var.h>
 #include <fs/nfsv4/nfsv4_state.h>
 
@@ -93,13 +95,17 @@ struct cb_target {
 	uint32_t	ct_prog;
 	uint32_t	ct_ident;
 	uint32_t	ct_flavor;
+	uint32_t	ct_service;
+	char		ct_principal[NFSV4_PRINCIPAL_MAX];
 	uid_t		ct_uid;
 	gid_t		ct_gid;
 	struct nfsv4_session *ct_sess;	/* RFC 8881: held, and its slot */
+	struct oncrpc_gssc *ct_gss;	/* the session's back handle */
 	uint64_t	ct_conn;
 	struct nfsv4_sessionid ct_sid;
 	uint32_t	ct_seq;
 	uint32_t	ct_vers;
+	uint32_t	ct_minor;	/* the session's, for CB_COMPOUND */
 	bool		ct_ref;		/* s20.9.2, on the same session */
 	uint32_t	ct_refslot;
 	uint32_t	ct_refseq;
@@ -286,6 +292,20 @@ cb_addr_parse(const struct nfsv4_clientaddr *ca, union cb_addr *ua)
 	return true;
 }
 
+/* For the client of an inter-server copy, nfsv4_copy.c. */
+bool
+nfsv4_uaddr_parse(const struct nfsv4_clientaddr *ca,
+    struct sockaddr_storage *ss)
+{
+	union cb_addr ua;
+
+	if (!cb_addr_parse(ca, &ua))
+		return false;
+	memset(ss, 0, sizeof(*ss));
+	memcpy(ss, &ua, ua.ca_sa.sa_len);
+	return true;
+}
+
 /* RFC 5531 App. A, struct authsys_parms with no name and no groups. */
 static u_int
 cb_authsys(char *buf, size_t len, uid_t uid, gid_t gid)
@@ -300,6 +320,47 @@ cb_authsys(char *buf, size_t len, uid_t uid, gid_t gid)
 	    xdr_u_int32_t(&x, &zero));
 	n = xdr_getpos(&x);
 	return n;
+}
+
+struct cb_offload_args {
+	const struct cb_target *oa_ct;
+	struct nfsv4_fh	oa_fh;
+	struct nfsv4_stateid oa_stateid;
+	uint32_t	oa_status;
+	uint64_t	oa_count;
+	uint32_t	oa_committed;
+	struct nfsv4_verifier oa_verf;
+};
+
+/* CB_SEQUENCE then CB_OFFLOAD, RFC 7862 s16.1, at minor version 2. */
+static bool
+cb_offload_encode(XDR *x, void *arg)
+{
+	struct cb_offload_args *oa = arg;
+	const struct cb_target *ct = oa->oa_ct;
+	uint32_t zero = 0, two = 2, seqop = NFSV4_OP_CB_SEQUENCE;
+	uint32_t op = NFSV4_OP_CB_OFFLOAD, seq = ct->ct_seq;
+	struct nfsv4_sessionid sid = ct->ct_sid;
+
+	if (!xdr_u_int32_t(x, &zero) ||
+	    !xdr_u_int32_t(x, __UNCONST(&ct->ct_minor)) ||
+	    !xdr_u_int32_t(x, &zero) || !xdr_u_int32_t(x, &two) ||
+	    !xdr_u_int32_t(x, &seqop) || !nfsv4_xdr_sessionid(x, &sid) ||
+	    !xdr_u_int32_t(x, &seq) ||
+	    !xdr_u_int32_t(x, &zero) ||		/* csa_slotid */
+	    !xdr_u_int32_t(x, &zero) ||		/* csa_highest_slotid */
+	    !xdr_u_int32_t(x, &zero) ||		/* csa_cachethis */
+	    !xdr_u_int32_t(x, &zero) ||		/* csa_referring_call_lists */
+	    !xdr_u_int32_t(x, &op) || !nfsv4_xdr_fh(x, &oa->oa_fh) ||
+	    !nfsv4_xdr_stateid(x, &oa->oa_stateid) ||
+	    !xdr_u_int32_t(x, &oa->oa_status))
+		return false;
+	if (oa->oa_status != NFS4_OK)
+		return xdr_u_int64_t(x, &oa->oa_count);
+	/* s16.1.3: wr_callback_id MUST NOT be set. */
+	return xdr_u_int32_t(x, &zero) && xdr_u_int64_t(x, &oa->oa_count) &&
+	    xdr_u_int32_t(x, &oa->oa_committed) &&
+	    nfsv4_xdr_verifier(x, &oa->oa_verf);
 }
 
 /*
@@ -319,7 +380,8 @@ cb_head(XDR *x, const struct cb_target *ct, uint32_t ident)
 		    xdr_u_int32_t(x, &zero) &&		/* minorversion */
 		    xdr_u_int32_t(x, &ident) &&		/* s17.2.4 */
 		    xdr_u_int32_t(x, &one);
-	return xdr_u_int32_t(x, &zero) && xdr_u_int32_t(x, &one) &&
+	return xdr_u_int32_t(x, &zero) &&
+	    xdr_u_int32_t(x, __UNCONST(&ct->ct_minor)) &&	/* s20.9 */
 	    xdr_u_int32_t(x, &zero) && xdr_u_int32_t(x, &two) &&
 	    xdr_u_int32_t(x, &seqop) && nfsv4_xdr_sessionid(x, &sid) &&
 	    xdr_u_int32_t(x, &seq) &&
@@ -481,14 +543,31 @@ cb_call1(const struct cb_target *ct, uint32_t proc,
 	struct oncrpc_clnt_call cc;
 	union cb_addr ua;
 	char cred[ONCRPC_MAX_AUTH_BYTES];
+	struct oncrpc_gssc *gc = NULL;
+	int error;
 
 	if (ct->ct_sess == NULL && !cb_addr_parse(&ct->ct_addr, &ua))
 		return EADDRNOTAVAIL;
+	/*
+	 * RFC 7530 s3.3.3: the flavor of SETCLIENTID, to the principal
+	 * that used it, with the server authenticated in return.  One
+	 * context to a call; these are rare, and the client may be gone.
+	 * A session's backchannel has the client's own contexts, RFC 8881
+	 * s2.10.8.2, and is not this.
+	 */
+	if (ct->ct_sess == NULL && ct->ct_flavor == RPCSEC_GSS) {
+		error = oncrpc_gssc_create(&ua.ca_sa, ct->ct_prog,
+		    ct->ct_vers, ct->ct_principal, ct->ct_service,
+		    NFSV4_CB_TIMEO, &gc);
+		if (error != 0)
+			return error;
+	}
 	memset(&cc, 0, sizeof(cc));
 	cc.cc_prog = ct->ct_prog;
 	cc.cc_vers = ct->ct_vers;
 	cc.cc_proc = proc;
 	cc.cc_flavor = ct->ct_flavor;
+	cc.cc_gss = ct->ct_sess != NULL ? ct->ct_gss : gc;
 	if (ct->ct_flavor == ONCRPC_AUTH_SYS) {
 		cc.cc_cred = cred;
 		cc.cc_credlen = cb_authsys(cred, sizeof(cred), ct->ct_uid,
@@ -500,7 +579,11 @@ cb_call1(const struct cb_target *ct, uint32_t proc,
 	cc.cc_res = res;
 	if (ct->ct_sess != NULL)
 		return nfsv4_conn_call(ct->ct_conn, &cc, NFSV4_CB_TIMEO);
-	return oncrpc_clnt_call(&ua.ca_sa, &cc, NFSV4_CB_TIMEO);
+	error = oncrpc_clnt_call(&ua.ca_sa, &cc, NFSV4_CB_TIMEO);
+	if (gc != NULL)
+		oncrpc_gssc_close(&ua.ca_sa, ct->ct_prog, NFSV4_CB_VERSION, gc,
+		    NFSV4_CB_TIMEO);
+	return error;
 }
 
 /*
@@ -586,17 +669,21 @@ cb_target_get(struct nfsv4_client *cl, struct cb_target *ct)
 	ct->ct_prog = cl->cl_cbprog;
 	ct->ct_ident = cl->cl_cbident;
 	ct->ct_flavor = cl->cl_flavor;
+	ct->ct_service = cl->cl_cbservice;
+	strlcpy(ct->ct_principal, cl->cl_principal, sizeof(ct->ct_principal));
 	ct->ct_uid = cl->cl_uid;
 	ct->ct_gid = cl->cl_gid;
 	ct->ct_sess = NULL;
 	ct->ct_ref = false;
 	ct->ct_vers = NFSV4_CB_VERSION;
+	ct->ct_minor = cl->cl_minor;
 	if (cl->cl_minor == 0)
 		return true;
 	se = nfsv4_session_cbget(cl, &ct->ct_conn);
 	if (se == NULL)
 		return false;
 	ct->ct_sess = se;
+	ct->ct_minor = se->se_minor;
 	ct->ct_sid = se->se_id;
 	ct->ct_seq = se->se_cbseq;
 	ct->ct_vers = se->se_cbvers;
@@ -604,6 +691,12 @@ cb_target_get(struct nfsv4_client *cl, struct cb_target *ct)
 	ct->ct_flavor = se->se_cbsec.cs_flavor;
 	ct->ct_uid = se->se_cbsec.cs_uid;
 	ct->ct_gid = se->se_cbsec.cs_gid;
+	/* s2.10.8.2: RPCSEC_GSS, when the client offered a context for it. */
+	ct->ct_gss = se->se_cbgss;
+	if (ct->ct_gss != NULL) {
+		oncrpc_gssc_hold(ct->ct_gss);
+		ct->ct_flavor = RPCSEC_GSS;
+	}
 	return true;
 }
 
@@ -611,6 +704,8 @@ static void
 cb_target_put(struct cb_target *ct, int error)
 {
 
+	if (ct->ct_sess != NULL && ct->ct_gss != NULL)
+		oncrpc_gssc_destroy(ct->ct_gss);	/* the hold of get */
 	if (ct->ct_sess != NULL)
 		nfsv4_session_cbdone(ct->ct_sess, cb_replied(error));
 }
@@ -786,6 +881,52 @@ cb_do_notify(struct cb_notify *cn)
 		nfsv4_reap_finish(&reap);
 		mutex_enter(&nfsv4_state_lock);
 	}
+}
+
+/*
+ * Tell a client an operation has finished.  This one is called from a
+ * thread with nothing else to do, so it waits for the call itself.
+ */
+int
+nfsv4_cb_offload(uint64_t clientid, const struct nfsv4_fh *fh,
+    const struct nfsv4_stateid *si, uint32_t status, uint64_t count,
+    uint32_t committed, const struct nfsv4_verifier *verf)
+{
+	struct cb_offload_args oa;
+	struct cb_target ct;
+	struct nfsv4_client *cl;
+	uint32_t res = NFS4ERR_RESOURCE;
+	int error;
+
+	mutex_enter(&nfsv4_state_lock);
+	cl = nfsv4_client_byid41(clientid);
+	if (cl == NULL || cl->cl_retired) {
+		mutex_exit(&nfsv4_state_lock);
+		return 0;		/* nobody to tell */
+	}
+	if (!cb_target_get(cl, &ct) || ct.ct_sess == NULL) {
+		mutex_exit(&nfsv4_state_lock);
+		return EAGAIN;
+	}
+	mutex_exit(&nfsv4_state_lock);
+
+	memset(&oa, 0, sizeof(oa));
+	oa.oa_ct = &ct;
+	oa.oa_fh = *fh;
+	oa.oa_stateid = *si;
+	oa.oa_status = status;
+	oa.oa_count = count;
+	oa.oa_committed = committed;
+	oa.oa_verf = *verf;
+	error = cb_call(&ct, NFSV4_CB_PROC_COMPOUND, cb_offload_encode, &oa,
+	    cb_status_decode, &res);
+	mutex_enter(&nfsv4_state_lock);
+	cb_target_put(&ct, error);
+	cb_path(&ct, error == 0);
+	mutex_exit(&nfsv4_state_lock);
+	if (error == 0 && res != NFS4_OK)
+		error = EAGAIN;
+	return error;
 }
 
 static void

@@ -96,19 +96,28 @@ msg_encode_head(XDR *xdrs, uint32_t xid, uint32_t stat)
 }
 
 /*
- * accepted_reply up to the results.  The verifier is always an empty
- * AUTH_NONE, one of the two RFC 5531 App. A allows; this server never
- * issues AUTH_SHORT.  low and high are for PROG_MISMATCH.
+ * accepted_reply up to the results.  Without a flavor's own verifier it
+ * is an empty AUTH_NONE, one of the two RFC 5531 App. A allows; this
+ * server never issues AUTH_SHORT.  low and high are for PROG_MISMATCH.
  */
 bool
 oncrpc_msg_encode_accepted(XDR *xdrs, uint32_t xid, uint32_t stat,
     uint32_t low, uint32_t high)
 {
-	uint32_t flavor = ONCRPC_AUTH_NONE, len = 0;
+
+	return oncrpc_msg_encode_accepted_verf(xdrs, xid, ONCRPC_AUTH_NONE,
+	    NULL, 0, stat, low, high);
+}
+
+bool
+oncrpc_msg_encode_accepted_verf(XDR *xdrs, uint32_t xid, uint32_t flavor,
+    const void *verf, uint32_t len, uint32_t stat, uint32_t low, uint32_t high)
+{
 
 	if (!msg_encode_head(xdrs, xid, ONCRPC_MSG_ACCEPTED) ||
 	    !xdr_u_int32_t(xdrs, &flavor) ||
 	    !xdr_u_int32_t(xdrs, &len) ||
+	    (len != 0 && !xdr_opaque(xdrs, __UNCONST(verf), len)) ||
 	    !xdr_u_int32_t(xdrs, &stat))
 		return false;
 	if (stat == ONCRPC_PROG_MISMATCH)
@@ -138,7 +147,9 @@ oncrpc_msg_encode_denied_auth(XDR *xdrs, uint32_t xid, uint32_t why)
 	    xdr_u_int32_t(xdrs, &why);
 }
 
-/* A call up to the arguments, RFC 5531 s9, with an AUTH_NONE verifier. */
+#define	RPCSEC_GSS_FLAVOR	6	/* RFC 2203 s3 */
+
+/* A call up to the arguments, RFC 5531 s9. */
 bool
 oncrpc_msg_encode_call(XDR *xdrs, uint32_t xid,
     const struct oncrpc_clnt_call *cc)
@@ -146,7 +157,9 @@ oncrpc_msg_encode_call(XDR *xdrs, uint32_t xid,
 	uint32_t mtype = ONCRPC_CALL, rpcvers = ONCRPC_VERS;
 	uint32_t flavor = cc->cc_flavor, len = cc->cc_credlen;
 	uint32_t prog = cc->cc_prog, vers = cc->cc_vers, proc = cc->cc_proc;
-	uint32_t vflavor = ONCRPC_AUTH_NONE, vlen = 0;
+	uint32_t vflavor = cc->cc_verflen != 0 ? RPCSEC_GSS_FLAVOR :
+	    ONCRPC_AUTH_NONE;
+	uint32_t vlen = cc->cc_verflen;
 
 	return xdr_u_int32_t(xdrs, &xid) &&
 	    xdr_u_int32_t(xdrs, &mtype) &&
@@ -158,7 +171,8 @@ oncrpc_msg_encode_call(XDR *xdrs, uint32_t xid,
 	    xdr_u_int32_t(xdrs, &len) &&
 	    (len == 0 || xdr_opaque(xdrs, __UNCONST(cc->cc_cred), len)) &&
 	    xdr_u_int32_t(xdrs, &vflavor) &&
-	    xdr_u_int32_t(xdrs, &vlen);
+	    xdr_u_int32_t(xdrs, &vlen) &&
+	    (vlen == 0 || xdr_opaque(xdrs, __UNCONST(cc->cc_verf), vlen));
 }
 
 /*
@@ -166,9 +180,9 @@ oncrpc_msg_encode_call(XDR *xdrs, uint32_t xid,
  * and succeeded, and the stream is at the results.
  */
 int
-oncrpc_msg_decode_reply(XDR *xdrs, uint32_t xid)
+oncrpc_msg_decode_reply(XDR *xdrs, uint32_t xid,
+    struct oncrpc_opaque_auth *oa)
 {
-	struct oncrpc_opaque_auth oa;
 	uint32_t rxid, mtype, rstat, astat;
 	bool toolong = false;
 
@@ -180,7 +194,7 @@ oncrpc_msg_decode_reply(XDR *xdrs, uint32_t xid)
 		return EBADRPC;
 	if (rstat != ONCRPC_MSG_ACCEPTED)
 		return EPROTO;
-	if (!msg_decode_auth(xdrs, &oa, &toolong) ||
+	if (!msg_decode_auth(xdrs, oa, &toolong) ||
 	    !xdr_u_int32_t(xdrs, &astat))
 		return EBADRPC;
 	return astat == ONCRPC_SUCCESS ? 0 : EPROTO;

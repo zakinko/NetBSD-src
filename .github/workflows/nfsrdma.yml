@@ -1,0 +1,130 @@
+# The fast tier, on every push that touches what it tests: the kernel
+# and modules built, and the misbehaving peer against them.  A newer push
+# cancels an older run.  The Linux client and pynfs are nfsrdma-heavy.yml,
+# run by hand.
+name: nfsrdma
+on:
+  push:
+    branches: [nfsrdma, nfsrdma2]
+    paths:
+      - 'sys/oncrpc/**'
+      - 'sys/nfs/**'
+      - 'sys/modules/oncrpc/**'
+      - 'sys/fs/nfsv4/**'
+      - 'sys/modules/nfsv4/**'
+      - 'ci/nfsv4/nfsv4d.c'
+      - 'ci/nfsv4/build.sh'
+      - 'ci/nfsrdma/badpeer.py'
+      - 'ci/nfsrdma/badpeer_lib.py'
+      - 'ci/nfsrdma/recall41.py'
+      - 'ci/nfsrdma/in-vm.sh'
+      - 'ci/nfsrdma/diag.sh'
+      - '.github/workflows/nfsrdma.yml'
+concurrency:
+  group: nfsrdma-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/cache/restore@v4
+        id: tools
+        with:
+          path: nb/tools
+          key: nfsv4-tools-${{ hashFiles('ci/nfsv4/base') }}
+      - uses: actions/cache/restore@v4
+        id: kernel
+        with:
+          path: nb/netbsd
+          key: nfsrdma-kernel-${{ hashFiles('sys/nfs/*', 'sys/oncrpc/*', 'sys/conf/files', 'ci/nfsv4/base', 'ci/nfsv4/build.sh', 'sys/kern/vfs_lockf.c', 'sys/kern/vfs_subr.c', 'sys/kern/vfs_vnops.c', 'sys/kern/vfs_syscalls.c', 'sys/kern/sys_descrip.c', 'sys/sys/lockf.h', 'sys/sys/vnode.h', 'sys/ufs/ffs/ffs_inode.c', 'sys/fs/tmpfs/tmpfs_subr.c') }}
+      - run: sh ci/nfsv4/build.sh kernel "$PWD/nb" "$PWD/out"
+      - uses: actions/cache/save@v4
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          path: nb/tools
+          key: nfsv4-tools-${{ hashFiles('ci/nfsv4/base') }}
+      - uses: actions/cache/save@v4
+        if: steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: nb/netbsd
+          key: nfsrdma-kernel-${{ hashFiles('sys/nfs/*', 'sys/oncrpc/*', 'sys/conf/files', 'ci/nfsv4/base', 'ci/nfsv4/build.sh', 'sys/kern/vfs_lockf.c', 'sys/kern/vfs_subr.c', 'sys/kern/vfs_vnops.c', 'sys/kern/vfs_syscalls.c', 'sys/kern/sys_descrip.c', 'sys/sys/lockf.h', 'sys/sys/vnode.h', 'sys/ufs/ffs/ffs_inode.c', 'sys/fs/tmpfs/tmpfs_subr.c') }}
+      - run: sh ci/nfsv4/build.sh modules "$PWD/nb" "$PWD/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out
+          path: out
+          retention-days: 7
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ci/nfsv4
+            ci/nfsrdma
+            ci/oncrpc/swap.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: out
+          path: out
+      - uses: vmactions/netbsd-vm@v1
+        timeout-minutes: 15
+        with:
+          release: '11.0'
+          cpu: 2
+          mem: 4096
+          sync: rsync
+          copyback: false
+          run: uname -a
+      - timeout-minutes: 10
+        run: sh ci/oncrpc/swap.sh out/netbsd NFSV4T ssh netbsd
+      - timeout-minutes: 5
+        run: |
+          tar -C out -cf - modules | ssh netbsd 'mkdir -p /var/tmp/nfsv4 && tar -C /var/tmp/nfsv4 -xf -'
+          scp ci/nfsrdma/in-vm.sh ci/nfsv4/nfsv4d.c ci/nfsrdma/tunpipe.c ci/nfsrdma/try.c ci/nfsrdma/diag.sh netbsd:/var/tmp/nfsv4/
+          ssh netbsd 'sh /var/tmp/nfsv4/in-vm.sh'
+      - name: Tunnel to the server
+        timeout-minutes: 2
+        run: |
+          sudo ip link add dummy0 type dummy
+          sudo ip addr add 192.0.2.1/24 dev dummy0
+          sudo ip link set dummy0 up
+          ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 \
+              -L 2049:127.0.0.1:2049 -L 192.0.2.1:20049:127.0.0.1:20049 \
+              -L 192.0.2.1:1234:127.0.0.1:1234 netbsd
+          sleep 2
+      - name: A peer that misbehaves
+        timeout-minutes: 5
+        shell: bash
+        run: set -o pipefail; python3 -u ci/nfsrdma/badpeer.py 192.0.2.1 20049 2>&1 | tee out/badpeer.txt
+      - name: A recall on the backchannel of RDMA, then the forward channel
+        timeout-minutes: 4
+        shell: bash
+        run: set -o pipefail; python3 -u ci/nfsrdma/recall41.py 192.0.2.1 20049 2049 /export/x 2>&1 | tee out/recall41.txt
+      - name: Result
+        if: always()
+        timeout-minutes: 2
+        run: |
+          ssh -o ConnectTimeout=20 netbsd "uname -a; modstat | grep -E 'xdr|oncrpc|nfsv4'; dmesg | tail -30" | tee out/kernel.txt || echo no answer
+          ssh -o ConnectTimeout=20 netbsd 'sh /var/tmp/nfsv4/diag.sh' | tee -a out/kernel.txt || :
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: |
+            out/linux-client.txt
+            out/kernel.txt
+            out/rdma.pcap
+            out/badpeer.txt
+            out/recall41.txt
+            out/summary.txt
+            out/nlm-up.txt
+            out/tun.err
+          retention-days: 14

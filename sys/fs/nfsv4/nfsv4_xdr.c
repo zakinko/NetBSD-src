@@ -27,7 +27,8 @@
  */
 
 /*
- * XDR filters for NFS version 4.0, RFC 7531 s2.  They touch nothing but
+ * XDR filters for NFS version 4, RFC 7531 s2, RFC 7863 s2 and RFC 8276
+ * s7.  They touch nothing but
  * the stream and the structure in hand, so tests/fs/nfsv4 builds this
  * file in userland.  See nfsv4_xdr.h for the form of the structures.
  */
@@ -291,28 +292,33 @@ xdr_skip_opaque(XDR *x)
 	return U32(x, &len) && nfsv4_xdr_skip(x, len);
 }
 
-/* Step over count elements of opaque<>: sec_oid4<>, gsshandle4_t. */
+/*
+ * sec_oid4<> of ssv_sp_parms4, s18.35.1.  Past NFSV4_SSV_ALGS they are
+ * only skipped, and one longer than any known has the length 0.
+ */
 static bool
-xdr_skip_opaques(XDR *x)
+xdr_ssv_oids(XDR *x, struct nfsv4_oid *o, uint32_t *np)
 {
-	uint32_t n, i;
+	uint32_t n, i, len;
 
 	if (!U32(x, &n) || n > NFSV4_BITMAP_READ)
 		return false;
+	*np = n;
 	for (i = 0; i < n; i++) {
-		if (!xdr_skip_opaque(x))
+		if (!U32(x, &len))
 			return false;
+		if (len > sizeof(o[0].o_data) || i >= NFSV4_SSV_ALGS) {
+			if (!nfsv4_xdr_skip(x, len))
+				return false;
+			if (i < NFSV4_SSV_ALGS)
+				o[i].o_len = 0;
+			continue;
+		}
+		if (!xdr_opaque(x, (char *)o[i].o_data, len))
+			return false;
+		o[i].o_len = len;
 	}
 	return true;
-}
-
-/* state_protect_ops4 */
-static bool
-xdr_skip_spo(XDR *x)
-{
-	struct nfsv4_bitmap bm;
-
-	return nfsv4_xdr_bitmap(x, &bm) && nfsv4_xdr_bitmap(x, &bm);
 }
 
 /* RFC 8881 s18.35.1 */
@@ -330,12 +336,16 @@ xdr_args_exchange_id(XDR *x, struct nfsv4_args_exchange_id *a)
 	case SP4_NONE:
 		break;
 	case SP4_MACH_CRED:
-		if (!xdr_skip_spo(x))
+		if (!nfsv4_xdr_bitmap(x, &a->must_enforce) ||
+		    !nfsv4_xdr_bitmap(x, &a->must_allow))
 			return false;
 		break;
 	case SP4_SSV:
-		if (!xdr_skip_spo(x) || !xdr_skip_opaques(x) ||
-		    !xdr_skip_opaques(x) || !U32(x, &t) || !U32(x, &t))
+		if (!nfsv4_xdr_bitmap(x, &a->must_enforce) ||
+		    !nfsv4_xdr_bitmap(x, &a->must_allow) ||
+		    !xdr_ssv_oids(x, a->hash, &a->nhash) ||
+		    !xdr_ssv_oids(x, a->encr, &a->nencr) ||
+		    !U32(x, &a->ssv_window) || !U32(x, &a->ssv_nhandles))
 			return false;
 		break;
 	default:
@@ -346,6 +356,24 @@ xdr_args_exchange_id(XDR *x, struct nfsv4_args_exchange_id *a)
 		return false;
 	return n == 0 || (xdr_skip_opaque(x) && xdr_skip_opaque(x) &&
 	    U64(x, &t64) && U32(x, &t));
+}
+
+/*
+ * gsshandle4_t, which has no bound, s18.36.1.  One longer than buf is
+ * skipped and has the length UINT32_MAX: it names nothing here.
+ */
+static bool
+xdr_handle(XDR *x, uint8_t *buf, uint32_t *lenp, uint32_t max)
+{
+
+	if (!U32(x, lenp))
+		return false;
+	if (*lenp <= max)
+		return xdr_opaque(x, (char *)buf, *lenp) != 0;
+	if (!nfsv4_xdr_skip(x, *lenp))
+		return false;
+	*lenp = UINT32_MAX;
+	return true;
 }
 
 /* callback_sec_parms4<>, RFC 8881 s18.33.1, noting any RPCSEC_GSS. */
@@ -382,9 +410,24 @@ xdr_sec_parms(XDR *x, struct nfsv4_cbsec *cs)
 			}
 			break;
 		case NFSV4_RPCSEC_GSS:
+			/*
+			 * gss_cb_handles4.  The first is kept; a handle
+			 * longer than any this server makes, or a client's
+			 * longer than kept, is no handle to use.
+			 */
+			if (!U32(x, &t))
+				return false;
+			if (cs->cs_gss) {
+				if (!xdr_skip_opaque(x) || !xdr_skip_opaque(x))
+					return false;
+				break;
+			}
 			cs->cs_gss = true;
-			if (!U32(x, &t) || !xdr_skip_opaque(x) ||
-			    !xdr_skip_opaque(x))
+			cs->cs_gsssvc = t;
+			if (!xdr_handle(x, cs->cs_hsrv, &cs->cs_hsrvlen,
+			    sizeof(cs->cs_hsrv)) ||
+			    !xdr_handle(x, cs->cs_hcli, &cs->cs_hclilen,
+			    sizeof(cs->cs_hcli)))
 				return false;
 			break;
 		default:
@@ -650,6 +693,122 @@ xdr_args_write(XDR *x, struct nfsv4_args_write *a)
 	return nfsv4_xdr_skip(x, a->len);
 }
 
+static bool
+xdr_args_range(XDR *x, struct nfsv4_args_range *a)
+{
+
+	return nfsv4_xdr_stateid(x, &a->stateid) && U64(x, &a->offset) &&
+	    U64(x, &a->length);
+}
+
+/*
+ * netloc4, RFC 7863 s2.  A name or a URL would want resolving, which the
+ * kernel does not do, so only the first netaddr4 is kept, if one fits.
+ */
+static bool
+xdr_netloc(XDR *x, bool *have, struct nfsv4_clientaddr *ca)
+{
+	struct nfsv4_clientaddr t;
+	uint32_t type;
+	u_int pos;
+
+	if (!U32(x, &type))
+		return false;
+	switch (type) {
+	case NL4_NAME:
+	case NL4_URL:
+		return xdr_skip_opaque(x);
+	case NL4_NETADDR:
+		pos = XDR_GETPOS(x);
+		if (!*have && nfsv4_xdr_clientaddr(x, &t)) {
+			*ca = t;
+			*have = true;
+			return true;
+		}
+		return XDR_SETPOS(x, pos) && xdr_skip_opaque(x) &&
+		    xdr_skip_opaque(x);
+	default:
+		return false;		/* no default arm in netloc4 */
+	}
+}
+
+static bool
+xdr_args_copy(XDR *x, struct nfsv4_args_copy *a)
+{
+	uint32_t i;
+
+	if (!nfsv4_xdr_stateid(x, &a->src_stateid) ||
+	    !nfsv4_xdr_stateid(x, &a->dst_stateid) ||
+	    !U64(x, &a->src_offset) || !U64(x, &a->dst_offset) ||
+	    !U64(x, &a->count) || !U32(x, &a->consecutive) ||
+	    !U32(x, &a->synchronous) || !U32(x, &a->nsources))
+		return false;
+	if (a->consecutive > 1 || a->synchronous > 1 ||
+	    a->nsources > NFSV4_BITMAP_READ)
+		return false;
+	a->have_addr = false;
+	for (i = 0; i < a->nsources; i++) {
+		if (!xdr_netloc(x, &a->have_addr, &a->addr))
+			return false;
+	}
+	return true;
+}
+
+static bool
+xdr_args_clone(XDR *x, struct nfsv4_args_copy *a)
+{
+
+	return nfsv4_xdr_stateid(x, &a->src_stateid) &&
+	    nfsv4_xdr_stateid(x, &a->dst_stateid) &&
+	    U64(x, &a->src_offset) && U64(x, &a->dst_offset) &&
+	    U64(x, &a->count);
+}
+
+static bool
+xdr_args_io_advise(XDR *x, struct nfsv4_args_io_advise *a)
+{
+
+	return nfsv4_xdr_stateid(x, &a->stateid) && U64(x, &a->offset) &&
+	    U64(x, &a->count) && nfsv4_xdr_bitmap(x, &a->hints);
+}
+
+static bool
+xdr_args_seek(XDR *x, struct nfsv4_args_seek *a)
+{
+
+	return nfsv4_xdr_stateid(x, &a->stateid) && U64(x, &a->offset) &&
+	    U32(x, &a->what);
+}
+
+static bool
+xdr_args_write_same(XDR *x, struct nfsv4_args_write_same *a)
+{
+
+	if (!nfsv4_xdr_stateid(x, &a->stateid) || !U32(x, &a->stable) ||
+	    !U64(x, &a->offset) || !U64(x, &a->block_size) ||
+	    !U64(x, &a->block_count) || !U64(x, &a->reloff_blocknum) ||
+	    !U32(x, &a->block_num) || !U64(x, &a->reloff_pattern) ||
+	    !U32(x, &a->pattern_len))
+		return false;
+	if (x->x_op == XDR_ENCODE)
+		return true;
+	a->pattern_pos = XDR_GETPOS(x);
+	return nfsv4_xdr_skip(x, a->pattern_len);
+}
+
+static bool
+xdr_args_setxattr(XDR *x, struct nfsv4_args_setxattr *a)
+{
+
+	if (!U32(x, &a->option) || !nfsv4_xdr_name(x, &a->key) ||
+	    !U32(x, &a->len))
+		return false;
+	if (x->x_op == XDR_ENCODE)
+		return true;
+	a->pos = XDR_GETPOS(x);
+	return nfsv4_xdr_skip(x, a->len);
+}
+
 bool
 nfsv4_xdr_args(XDR *x, uint32_t op, uint32_t minor, union nfsv4_args *a)
 {
@@ -759,7 +918,10 @@ nfsv4_xdr_args(XDR *x, uint32_t op, uint32_t minor, union nfsv4_args *a)
 			return false;
 		}
 	case NFSV4_OP_SET_SSV:
-		return xdr_skip_opaque(x) && xdr_skip_opaque(x);
+		return xdr_vopaque(x, a->set_ssv.ssv, &a->set_ssv.ssvlen,
+		    sizeof(a->set_ssv.ssv)) &&
+		    xdr_vopaque(x, a->set_ssv.digest, &a->set_ssv.diglen,
+		    sizeof(a->set_ssv.digest));
 	case NFSV4_OP_GETDEVICEINFO:
 		return XDR_GETBYTES(x, (char *)a->getdeviceinfo.devid,
 		    NFS4_DEVICEID4_SIZE) && U32(x, &a->getdeviceinfo.type) &&
@@ -788,6 +950,36 @@ nfsv4_xdr_args(XDR *x, uint32_t op, uint32_t minor, union nfsv4_args *a)
 		return xdr_args_test_stateid(x, &a->test_stateid);
 	case NFSV4_OP_RECLAIM_COMPLETE:
 		return U32(x, &a->u32.value) && a->u32.value <= 1;
+	case NFSV4_OP_ALLOCATE:
+	case NFSV4_OP_DEALLOCATE:
+		return xdr_args_range(x, &a->range);
+	case NFSV4_OP_COPY:
+		return xdr_args_copy(x, &a->copy);
+	case NFSV4_OP_CLONE:
+		return xdr_args_clone(x, &a->copy);
+	case NFSV4_OP_IO_ADVISE:
+		return xdr_args_io_advise(x, &a->io_advise);
+	case NFSV4_OP_COPY_NOTIFY:
+		a->copy.have_addr = false;
+		return nfsv4_xdr_stateid(x, &a->copy.src_stateid) &&
+		    xdr_netloc(x, &a->copy.have_addr, &a->copy.addr);
+	case NFSV4_OP_OFFLOAD_CANCEL:
+	case NFSV4_OP_OFFLOAD_STATUS:
+		return nfsv4_xdr_stateid(x, &a->stateid.stateid);
+	case NFSV4_OP_READ_PLUS:
+		return xdr_args_read(x, &a->read);
+	case NFSV4_OP_SEEK:
+		return xdr_args_seek(x, &a->seek);
+	case NFSV4_OP_WRITE_SAME:
+		return xdr_args_write_same(x, &a->write_same);
+	case NFSV4_OP_GETXATTR:
+	case NFSV4_OP_REMOVEXATTR:
+		return nfsv4_xdr_name(x, &a->name.name);
+	case NFSV4_OP_SETXATTR:
+		return xdr_args_setxattr(x, &a->setxattr);
+	case NFSV4_OP_LISTXATTRS:
+		return U64(x, &a->listxattrs.cookie) &&
+		    U32(x, &a->listxattrs.maxcount);
 	default:			/* those with void arguments */
 		return true;
 	}

@@ -7,8 +7,9 @@ KMOD=	nfsv4
 .PATH:	${S}/fs/nfsv4
 
 SRCS+=	nfsv4_acl.c nfsv4_attr.c nfsv4_compound.c nfsv4_fh.c nfsv4_lock.c nfsv4_ops.c
-SRCS+=	nfsv4_cb.c nfsv4_change.c nfsv4_deleg.c nfsv4_drc.c nfsv4_idmap.c nfsv4_referral.c nfsv4_open.c nfsv4_session.c nfsv4_stable.c nfsv4_state.c nfsv4_xattr.c nfsv4_xdr.c
+SRCS+=	nfsv4_cb.c nfsv4_change.c nfsv4_deleg.c nfsv4_drc.c nfsv4_idmap.c nfsv4_referral.c nfsv4_open.c nfsv4_session.c nfsv4_stable.c nfsv4_state.c nfsv4_ulb.c nfsv4_xattr.c nfsv4_xdr.c
 SRCS+=	nfsv4_layout.c
+SRCS+=	nfsv4_copy.c nfsv4_label.c nfsv4_v42.c nfsv4_xattrop.c
 
 # Behaviour that departs from the RFCs on purpose, each also a sysctl so
 # that both ways can be measured.  As with -DNFSSERVER in ../nfsserver,
@@ -80,6 +81,12 @@ CPPFLAGS+=	-DNFSV4_CB_VERS1
 # vfs.nfsv4.layoutcommit_range turns it on.  See nfsv4_layout.c.
 #CPPFLAGS+=	-DNFSV4_LAYOUTCOMMIT_RANGE
 #
+# GETDEVICELIST is NFS4ERR_NOTSUPP in version 4.2, as RFC 7862 s14.2.4
+# has it.  The errata 9244 of RFC 7862 makes it OPTIONAL again.
+# NFSV4_GETDEVICELIST_42: answer it in 4.2 as in 4.1, the errata's way.
+# Not set: vfs.nfsv4.getdevicelist_42 turns it on.  See nfsv4_layout.c.
+#CPPFLAGS+=	-DNFSV4_GETDEVICELIST_42
+#
 # NFSV4_CREATE_MODE_MASK: for a create with neither mode nor ACL, let the
 # file system mask the inherited ACEs by the server's default mode,
 # against RFC 8881 s6.4.3's SHOULD that they be inherited unchanged.  Not
@@ -108,6 +115,12 @@ CPPFLAGS+=	-DNFSV4_CB_VERS1
 # vfs.nfsv4.acl_choice_attr).  Not set: vfs.nfsv4.acl_choice turns it on.
 # See nfsv4_acl.c and nfsv4_proto.h.
 #CPPFLAGS+=	-DNFSV4_ACL_CHOICE
+#
+# NFSV4_READ_PLUS_ZERO_DATA: READ_PLUS sends zeros that are stored as
+# data, against RFC 7862 s15.10.3's SHOULD to send them as a hole, to
+# save looking at every byte read.  Not set: vfs.nfsv4.read_plus_zero_data
+# turns it on.  See nfsv4_v42.c.
+#CPPFLAGS+=	-DNFSV4_READ_PLUS_ZERO_DATA
 
 WARNS=	3
 

@@ -109,7 +109,7 @@ struct nfsv4_opdesc {
 	u_int		od_flags;
 };
 
-static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OP_RECLAIM_COMPLETE + 1] = {
+static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OP_REMOVEXATTR + 1] = {
 	/* Operations 0, 1 and 2 are not defined, RFC 7530 s15.2.4. */
 	[NFSV4_OP_ACCESS]	= { nfsv4_op_access,	NFSV4_OPF_FH },
 	[NFSV4_OP_CLOSE]	= { nfsv4_op_close,	NFSV4_OPF_FH },
@@ -190,9 +190,41 @@ static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OP_RECLAIM_COMPLETE + 1] = {
 				  { nfsv4_op_destroy_clientid,
 				    NFSV4_OPF_NOSEQ | NFSV4_OPF_DS },
 	[NFSV4_OP_RECLAIM_COMPLETE] = { nfsv4_op_reclaim_complete, 0 },
+	/*
+	 * LAYOUTERROR and LAYOUTSTATS are OPTIONAL with pNFS in RFC 7862
+	 * s13 and are not here, so NFS4ERR_NOTSUPP.  GETDEVICELIST of
+	 * version 4.2 is refused in nfsv4_op_getdevicelist(), s14.2.4.
+	 */
+	[NFSV4_OP_ALLOCATE]	= { nfsv4_op_allocate,	NFSV4_OPF_FH },
+	[NFSV4_OP_COPY]		= { nfsv4_op_copy,	NFSV4_OPF_FH },
+	[NFSV4_OP_COPY_NOTIFY]	= { nfsv4_op_copy_notify, NFSV4_OPF_FH },
+	[NFSV4_OP_DEALLOCATE]	= { nfsv4_op_deallocate, NFSV4_OPF_FH },
+	/*
+	 * RFC 7862 s3.3.1: a data server of version 4.2 MAY take IO_ADVISE,
+	 * READ_PLUS, SEEK and WRITE_SAME as it takes the I/O of RFC 8881
+	 * s13.6; nfsv4_io_check() holds them to its layouts and stateids.
+	 * The layout is of one stripe (nfsv4_layout.c), so s15.10.4.1's
+	 * range of another data server does not arise, and it leaves
+	 * NFL42_UFLG_IO_ADVISE_THRU_MDS off, as s15.5.6 allows.
+	 */
+	[NFSV4_OP_IO_ADVISE]	= { nfsv4_op_io_advise,
+				    NFSV4_OPF_FH | NFSV4_OPF_DS },
+	[NFSV4_OP_OFFLOAD_CANCEL] = { nfsv4_op_offload_cancel, NFSV4_OPF_FH },
+	[NFSV4_OP_OFFLOAD_STATUS] = { nfsv4_op_offload_status, NFSV4_OPF_FH },
+	[NFSV4_OP_READ_PLUS]	= { nfsv4_op_read_plus,
+				    NFSV4_OPF_FH | NFSV4_OPF_DS },
+	[NFSV4_OP_SEEK]		= { nfsv4_op_seek,	NFSV4_OPF_FH | NFSV4_OPF_DS },
+	[NFSV4_OP_WRITE_SAME]	= { nfsv4_op_write_same,
+				    NFSV4_OPF_FH | NFSV4_OPF_DS },
+	[NFSV4_OP_CLONE]	= { nfsv4_op_clone,	NFSV4_OPF_FH },
+	[NFSV4_OP_GETXATTR]	= { nfsv4_op_getxattr,	NFSV4_OPF_FH },
+	[NFSV4_OP_SETXATTR]	= { nfsv4_op_setxattr,	NFSV4_OPF_FH },
+	[NFSV4_OP_LISTXATTRS]	= { nfsv4_op_listxattrs, NFSV4_OPF_FH },
+	[NFSV4_OP_REMOVEXATTR]	= { nfsv4_op_removexattr, NFSV4_OPF_FH },
 };
 
 static struct oncrpc_svc *nfsv4_svc;
+static int nfsv4_rdma_num = -1;
 static struct sysctllog *nfsv4_sysctllog;
 
 static bool
@@ -258,6 +290,7 @@ stateid_current(struct nfsv4_compound *c, struct nfsv4_stateid *si, bool seqid)
 static uint32_t
 stateid_args(struct nfsv4_compound *c, uint32_t op, union nfsv4_args *a)
 {
+	uint32_t st;
 
 	switch (op) {
 	case NFSV4_OP_CLOSE:
@@ -286,7 +319,27 @@ stateid_args(struct nfsv4_compound *c, uint32_t op, union nfsv4_args *a)
 		return stateid_current(c, &a->layoutreturn.stateid, true);
 	case NFSV4_OP_DELEGRETURN:
 	case NFSV4_OP_FREE_STATEID:
+	case NFSV4_OP_OFFLOAD_CANCEL:
+	case NFSV4_OP_OFFLOAD_STATUS:
 		return stateid_current(c, &a->stateid.stateid, false);
+	case NFSV4_OP_READ_PLUS:
+		return stateid_current(c, &a->read.stateid, false);
+	case NFSV4_OP_SEEK:
+		return stateid_current(c, &a->seek.stateid, false);
+	case NFSV4_OP_ALLOCATE:
+	case NFSV4_OP_DEALLOCATE:
+		return stateid_current(c, &a->range.stateid, false);
+	case NFSV4_OP_IO_ADVISE:
+		return stateid_current(c, &a->io_advise.stateid, false);
+	case NFSV4_OP_WRITE_SAME:
+		return stateid_current(c, &a->write_same.stateid, false);
+	case NFSV4_OP_COPY_NOTIFY:
+		return stateid_current(c, &a->copy.src_stateid, false);
+	case NFSV4_OP_COPY:
+	case NFSV4_OP_CLONE:
+		st = stateid_current(c, &a->copy.src_stateid, false);
+		return st != NFS4_OK ? st :
+		    stateid_current(c, &a->copy.dst_stateid, false);
 	default:
 		return NFS4_OK;
 	}
@@ -430,6 +483,9 @@ nfsv4_one_op(struct nfsv4_compound *c, uint32_t op, union nfsv4_args *a)
 		st = NFS4ERR_MOVED;		/* s8.2 */
 	else if (c->c_minor != 0 &&
 	    (st = stateid_args(c, op, a)) != NFS4_OK)
+		/* below */;
+	else if (c->c_minor != 0 &&
+	    (st = nfsv4_mach_check(c, c->c_client, op)) != NFS4_OK)
 		/* below */;
 	else {
 		if ((od->od_flags & NFSV4_OPF_DRC) != 0)
@@ -628,8 +684,9 @@ nfsv4_compound(struct oncrpc_req *rq, bool *drc)
 		return nfsv4_patch32(rx, 0, NFS4ERR_MINOR_VERS_MISMATCH) ?
 		    ONCRPC_DONE : ONCRPC_ERR_SYSTEM;
 	}
+	/* RFC 8178 s8.2: what a later minor version adds is illegal before. */
 	maxop = minor == 0 ? NFSV4_OP_RELEASE_LOCKOWNER :
-	    NFSV4_OP_RECLAIM_COMPLETE;
+	    minor == 1 ? NFSV4_OP_RECLAIM_COMPLETE : NFSV4_OP_REMOVEXATTR;
 	c.c_rbuf = kmem_alloc(NFSV4_REPLAY_MAX, KM_SLEEP);
 
 	/* As versions 2 and 3: the exports hold still for the whole call. */
@@ -691,8 +748,13 @@ nfsv4_compound(struct oncrpc_req *rq, bool *drc)
 				status = NFS4ERR_NOFILEHANDLE;
 			if (minor != 0 && status == NFS4ERR_RESOURCE)
 				status = NFS4ERR_REP_TOO_BIG;
-			/* s15.1.16.3: not applicable; the I/O error it is. */
-			if (minor != 0 && status == NFS4ERR_NXIO)
+			/*
+			 * s15.1.16.3: not applicable; the I/O error it is.
+			 * RFC 7862 s15.11.3 has SEEK past the end MUST
+			 * return it, though.
+			 */
+			if (minor != 0 && status == NFS4ERR_NXIO &&
+			    op != NFSV4_OP_SEEK)
 				status = NFS4ERR_IO;
 			if (status != NFS4_OK &&
 			    !nfsv4_patch32(rx, statpos, status))
@@ -712,6 +774,7 @@ out:
 	netexport_rdunlock();
 	if (c.c_setacl != NULL)
 		acl_free(c.c_setacl);
+	nfsv4_label_free(&c);
 	kmem_free(c.c_rbuf, NFSV4_REPLAY_MAX);
 	kmem_free(a, sizeof(*a));
 	return disp;
@@ -921,6 +984,7 @@ static const struct oncrpc_program nfsv4_program = {
 	.op_vers_high = NFSV4_VERSION,
 	.op_nprocs = NFSV4_NPROCS,
 	.op_dispatch = nfsv4_dispatch,
+	.op_ulb = &nfsv4_ulb,
 };
 
 /*
@@ -955,7 +1019,9 @@ nfsv4_sysctl_addsock(SYSCTLFN_ARGS)
 		nam = m_get(M_WAIT, MT_SONAME);
 		m_copyback(nam, 0, sb.sb_len, &sb);
 	}
-	error = oncrpc_svc_addsock(nfsv4_svc, fp, nam);
+	error = rnode->sysctl_num == nfsv4_rdma_num ?
+	    oncrpc_svc_addrdma(nfsv4_svc, fp, nam) :
+	    oncrpc_svc_addsock(nfsv4_svc, fp, nam);
 	fd_putfile(fd);
 	return error;
 }
@@ -987,7 +1053,7 @@ nfsv4_fault(volatile int *n)
 static void
 nfsv4_sysctl_init(void)
 {
-	const struct sysctlnode *node = NULL;
+	const struct sysctlnode *node = NULL, *rdma = NULL;
 
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, &node,
 	    CTLFLAG_PERMANENT, CTLTYPE_NODE, "nfsv4", SYSCTL_DESCR("NFS version 4 server"),
@@ -999,6 +1065,10 @@ nfsv4_sysctl_init(void)
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_STRING, "idmap", SYSCTL_DESCR("Add a line to the owner table"),
 	    nfsv4_sysctl_idmap, 0, NULL, MAXPATHLEN,
+	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_STRING, "copy_addr", SYSCTL_DESCR("Universal address COPY_NOTIFY names"),
+	    NULL, 0, nfsv4_copy_addr, NFSV4_NETADDR_MAX,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_STRING, "domain", SYSCTL_DESCR("dns_domain of owners"),
@@ -1039,6 +1109,10 @@ nfsv4_sysctl_init(void)
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "layoutcommit_range", SYSCTL_DESCR("Check LAYOUTCOMMIT's offset and length, which errata 3065-3068 ignore"),
 	    NULL, 0, &nfsv4_layoutcommit_range, 0,
+	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "getdevicelist_42", SYSCTL_DESCR("Answer GETDEVICELIST in version 4.2, as errata 9244 has it"),
+	    NULL, 0, &nfsv4_getdevicelist_42, 0,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "no_reclaim_complete_ok", SYSCTL_DESCR("Let a client that sent no RECLAIM_COMPLETE take locks after the grace period"),
@@ -1141,6 +1215,10 @@ nfsv4_sysctl_init(void)
 	    NULL, 0, &nfsv4_utf8_only, 0,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "read_plus_zero_data", SYSCTL_DESCR("READ_PLUS sends stored zeros as data"),
+	    NULL, 0, &nfsv4_read_plus_zero_data, 0,
+	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_STRING, "stable", SYSCTL_DESCR("File of clients that can reclaim"),
 	    nfsv4_sysctl_stable, 0, NULL, MAXPATHLEN,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
@@ -1152,9 +1230,17 @@ nfsv4_sysctl_init(void)
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_STRING, "impl_name", SYSCTL_DESCR("nii_name of nfs_impl_id4"),
 	    NULL, 0, nfsv4_impl_name, NFSV4_IMPL_MAX,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	/* RFC 8267 s6.3: the port is 20049, and who listens is the daemon. */
+	sysctl_createv(&nfsv4_sysctllog, 0, NULL, &rdma,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "addrdma",
+	    SYSCTL_DESCR("Serve this descriptor by iWARP, RFC 8166"),
+	    nfsv4_sysctl_addsock, 0, NULL, 0,
+	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	if (rdma != NULL)
+		nfsv4_rdma_num = rdma->sysctl_num;
 }
 
-MODULE(MODULE_CLASS_MISC, nfsv4, "oncrpc,nfsserver");
+MODULE(MODULE_CLASS_MISC, nfsv4, "oncrpc,nfsserver,nfsxattr");
 
 static int
 nfsv4_modcmd(modcmd_t cmd, void *arg)
@@ -1169,7 +1255,7 @@ nfsv4_modcmd(modcmd_t cmd, void *arg)
 		nfsv4_stable_init();
 		nfsv4_idmap_init();
 		nfsv4_referral_init();
-		error = oncrpc_svc_create("nfsv4", NFSV4_NTHREADS, &nfsv4_svc);
+		error = oncrpc_svc_hold("nfs", NFSV4_NTHREADS, &nfsv4_svc);
 		if (error != 0) {
 			nfsv4_referral_fini();
 			nfsv4_idmap_fini();
@@ -1182,7 +1268,7 @@ nfsv4_modcmd(modcmd_t cmd, void *arg)
 		}
 		error = oncrpc_svc_register(nfsv4_svc, &nfsv4_program);
 		if (error != 0) {
-			oncrpc_svc_destroy(nfsv4_svc);
+			oncrpc_svc_rele(nfsv4_svc);
 			nfsv4_referral_fini();
 			nfsv4_idmap_fini();
 			nfsv4_deleg_fini();
@@ -1195,10 +1281,14 @@ nfsv4_modcmd(modcmd_t cmd, void *arg)
 		nfsv4_sysctl_init();
 		return 0;
 	case MODULE_CMD_FINI:
+		nfsv4_offload_drain();
+		nfsv4_cnr_drain();
 		nfsv4_deleg_fini();
 		sysctl_teardown(&nfsv4_sysctllog);
 		oncrpc_svc_unregister(nfsv4_svc, &nfsv4_program);
-		oncrpc_svc_destroy(nfsv4_svc);
+		/* The server may go on, for versions 2 and 3. */
+		oncrpc_svc_closesocks(nfsv4_svc, NULL);
+		oncrpc_svc_rele(nfsv4_svc);
 		nfsv4_cb_fini();
 		nfsv4_drc_fini();
 		nfsv4_state_fini();

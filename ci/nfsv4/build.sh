@@ -15,7 +15,12 @@ mkdir -p "$W" "$OUT/modules"
 log() { "$@" >"$OUT/step.log" 2>&1 || { tail -60 "$OUT/step.log"; exit 1; }; }
 if [ "$WHAT" = kernel ]; then
 	[ -f "$W/netbsd" ] && exit 0
-	printf 'include "arch/amd64/conf/GENERIC"\n' >sys/arch/amd64/conf/NFSV4T
+	# A KeyUpdate every 1000 records, for ci/rpctls/probe3.c to see.
+	# No ONCRPC_DTLS_NOCID: DTLS associations need connection IDs, as
+	# RFC 9289 s5.1.2 says, and dtlsclient checks that one without is
+	# refused.
+	printf 'include "arch/amd64/conf/GENERIC"\noptions NFSSERVER_ONCRPC\noptions ONCRPC_GSS_HEIMDAL_DES3\noptions ONCRPC_TLS_REKEY=1000\n' \
+	    >sys/arch/amd64/conf/NFSV4T
 	[ -x "$T/bin/nbmake-amd64" ] ||
 	    log ./build.sh -U -m amd64 -j "$J" -O "$O" -T "$T" tools
 	log ./build.sh -U -m amd64 -j "$J" -O "$O" -T "$T" -u kernel=NFSV4T
@@ -23,7 +28,7 @@ if [ "$WHAT" = kernel ]; then
 	exit 0
 fi
 cp "$W/netbsd" "$OUT/netbsd"
-for d in sys/modules/xdr sys/modules/oncrpc sys/modules/nfsv4; do
+for d in sys/modules/xdr sys/modules/oncrpc sys/modules/nfsxattr sys/modules/nfsv4; do
 	m=${d##*/}
 	(cd "$d" && "$T/bin/nbmake-amd64" MKDEBUG=no obj &&
 	    "$T/bin/nbmake-amd64" -j "$J" MKDEBUG=no dependall) \

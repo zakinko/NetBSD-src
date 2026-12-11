@@ -77,7 +77,8 @@ for s in directory file; do
 	sudo nfs4_setfacl -a A::5002:r $m/f; echo "root nfs4_setfacl rc=$?"
 	sleep 2; sudo pkill -INT -x tcpdump; sleep 1
 	echo "--- NFS status of the SETATTR replies (tshark)"
-	sudo tshark -r /tmp/as-$s.pcap -Y 'nfs.opcode == 34 && rpc.msgtyp == 1' -T fields -e nfs.opcode -e nfs.nfsstat4 2>/dev/null | sort | uniq -c
+	sudo tshark -r /tmp/as-$s.pcap -Y 'nfs.opcode == 34 && rpc.msgtyp == 1' -V 2>/dev/null | grep -E '^ +(Opcode|Status):' | sort | uniq -c
+	sudo dmesg | grep -i 'nfs4_map_errors\|NFSv4 error' | tail -3
 	echo "=== aclscope=$s: tools that carry modes, as nu1"
 	sudo -u nu1 sh -c "cd /home/nu1 && mkdir -p src && echo src1 > src/a && chmod 0600 src/a && echo src2 > src/b && chmod 0640 src/b && tar cf src.tar src && echo plain > p && chmod 0755 p"
 	b=$(srvacl $s f)

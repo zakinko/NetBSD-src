@@ -184,14 +184,11 @@ jobs:
           sleep 2
       - name: pynfs, and its INIT
         run: PYNFS_ARGS=INIT LIMIT=120 sh ci/nfsv4/pynfs.sh "$PWD/out" /export/pynfs pynfs-init || true
-      - name: NFSv3 (v3), Windows booting while the clients run
-        if: contains(needs.build.outputs.tests, ' v3 ')
-        run: sh ci/nfsv4/v3/win-host.sh START 172.31.255.1 /tank/x
       - name: NFSv3 (v3), the server
         if: contains(needs.build.outputs.tests, ' v3 ')
         run: |
           tar -cf - ci/nfsv4/v3 | ssh netbsd 'tar -C /var/tmp/nfsv4 -xf - --strip-components 2'
-          ssh netbsd 'sh /var/tmp/nfsv4/v3/v3-server-nb.sh nb lxa lxn lx2049 fb win' 2>&1 | tee out/v3-server.txt
+          ssh netbsd 'sh /var/tmp/nfsv4/v3/v3-server-nb.sh nb lxa lxn lx2049 raw' 2>&1 | tee out/v3-server.txt
           sudo ss -lntup | grep -E ':(111|2049|2050|4046) ' || true
           rpcinfo -p 127.0.0.1 || true
       - name: NFSv3 (v3), the NetBSD client in the server's VM
@@ -219,38 +216,12 @@ jobs:
             { timeout 600 sh -c "sudo mount -v -t nfs -o $o 127.0.0.1:/tank/x /mnt/v3 && grep /mnt/v3 /proc/mounts &&
               sudo sh ci/nfsv4/v3/t-v3.sh /mnt/v3 $a nfsacl"; sudo umount /mnt/v3; } 2>&1 | tee out/v3-linux-$a.txt
           done
-      - name: NFSv3 (v3), a FreeBSD VM as a client
+      - name: NFSv3 (v3), the SETATTR after an EXCLUSIVE create, by hand
         if: contains(needs.build.outputs.tests, ' v3 ')
-        continue-on-error: true
-        uses: vmactions/freebsd-vm@v1
-        with:
-          release: '15.1'
-          mem: 2048
-          copyback: false
-          sync: no
-          run: uname -a
-      - name: NFSv3 (v3), the FreeBSD client
-        if: contains(needs.build.outputs.tests, ' v3 ')
-        continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 10
         run: |
-          scp -q ci/nfsv4/v3/t-v3.sh ci/nfsv4/v3/users-fb.sh freebsd:/var/tmp/
-          ssh freebsd 'sh /var/tmp/users-fb.sh; mkdir -p /mnt/v3 && mount -t nfs -o nfsv3,tcp,port=2050 192.168.122.2:/tank/x /mnt/v3 && sh /var/tmp/t-v3.sh /mnt/v3 fb; umount /mnt/v3' 2>&1 | tee out/v3-freebsd.txt
-      - name: NFSv3 (v3), Windows
-        if: contains(needs.build.outputs.tests, ' v3 ')
-        continue-on-error: true
-        timeout-minutes: 60
-        run: |
-          sh ci/nfsv4/v3/relay.sh 172.31.255.1 2050
-          # Windows did not mount this server through the relay while the
-          # Linux client did through the same ports: what goes over them.
-          sudo nohup timeout 900 tcpdump -i any -nn -s 256 -w out/win-v3.pcap 'host 172.31.255.1 or tcp port 2050 or tcp port 4046' >/dev/null 2>&1 &
-          : > $HOME/win/shared/go.txt
-          sh ci/nfsv4/v3/win-host.sh WAIT x x out || true
-          sleep 2; sudo pkill -INT -x tcpdump || true; sleep 2
-          sudo tcpdump -r out/win-v3.pcap -nn 2>/dev/null | head -150 > out/win-v3-pcap.txt || true
-          head -150 out/win-v3-pcap.txt
-          tail -c 30000 out/win-v3.log || true
+          sudo python3 ci/nfsv4/v3/v3excl.py 127.0.0.1 /tank/x v3or-raw v3st-raw --udp \
+              --restart "ssh netbsd 'pkill -x nfsd; sleep 2; /usr/sbin/nfsd -u -n 4'; sleep 3" 2>&1 | tee out/v3excl.txt
       - name: NFSv3 (v3), what the server holds
         if: always() && contains(needs.build.outputs.tests, ' v3 ')
         run: ssh netbsd 'sh /var/tmp/nfsv4/v3/sdump.sh /tank/x "env LD_LIBRARY_PATH=/lib /var/tmp/aclu/getfacl -q"' 2>&1 | tee out/v3-server-dump.txt

@@ -4,7 +4,7 @@
 # server held (nfsrv_init()).  Fails if no nfsd was there, or if the old
 # ones do not go.
 set -u
-pids() { ps -ax -o pid=,command= | awk '$2 ~ /(^|\/)nfsd:?$/ { print $1 }' | tr '\n' ' '; }
+pids() { ps -ax -o pid= -o command= | awk '$2 ~ /(^|\/)nfsd:?$/ { print $1 }' | tr '\n' ' '; }
 ps -ax -o pid,ppid,stat,command | grep -i '[n]fs'
 old=$(pids)
 echo "nfsd was: $old"

@@ -323,6 +323,114 @@ nfsrv_getattr(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 }
 
 /*
+ * The SETATTR after an EXCLUSIVE CREATE.  The CREATE carries no
+ * attributes, keeping the verifier where they would go, and "the client
+ * ... must issue a SETATTR to set the correct file attributes" (RFC 1813
+ * s3.3.8).  The file is made with mode 0, and where the ACL it inherits
+ * has an OWNER_RIGHTS@ entry, the owner's SETATTR of the mode was refused
+ * and open(2) with O_EXCL failed with EPERM, the file left at mode 0.
+ * There is no open to mark as for EXCLUSIVE4 (nfsv4_excl_setattr()), so
+ * the CREATE notes the file handle and the user here for
+ * NFSRV_V3EXCL_SECS seconds, and the first SETATTR of the mode by that
+ * user, the owner, sets it with VA_NOACLCHECK.
+ *
+ * The notes are few and in memory only.  One that is pushed out by newer
+ * ones, has run out of time, or went when the last nfsd exited
+ * (nfsrv_init()) leaves the SETATTR to be checked as any other, as before.
+ */
+#define	NFSRV_V3EXCL_MAX	64
+#define	NFSRV_V3EXCL_SECS	60
+
+static struct nfsrv_v3excl {
+	nfsrvfh_t	fh;
+	uid_t		uid;
+	time_t		expiry;		/* 0 when the slot is free */
+} nfsrv_v3excl[NFSRV_V3EXCL_MAX];
+static kmutex_t nfsrv_v3excl_lock;
+
+void
+nfsrv_v3excl_init(void)
+{
+
+	mutex_init(&nfsrv_v3excl_lock, MUTEX_DEFAULT, IPL_NONE);
+}
+
+void
+nfsrv_v3excl_fini(void)
+{
+
+	mutex_destroy(&nfsrv_v3excl_lock);
+}
+
+void
+nfsrv_v3excl_clear(void)
+{
+
+	mutex_enter(&nfsrv_v3excl_lock);
+	memset(nfsrv_v3excl, 0, sizeof(nfsrv_v3excl));
+	mutex_exit(&nfsrv_v3excl_lock);
+}
+
+static bool
+nfsrv_v3excl_samefh(const nfsrvfh_t *a, const nfsrvfh_t *b)
+{
+
+	return NFSRVFH_SIZE(a) == NFSRVFH_SIZE(b) &&
+	    memcmp(NFSRVFH_DATA(a), NFSRVFH_DATA(b), NFSRVFH_SIZE(a)) == 0;
+}
+
+static void
+nfsrv_v3excl_created(const nfsrvfh_t *fh, kauth_cred_t cred)
+{
+	struct nfsrv_v3excl *e, *use = NULL;
+	time_t now = time_uptime;
+	int i;
+
+	mutex_enter(&nfsrv_v3excl_lock);
+	for (i = 0; i < NFSRV_V3EXCL_MAX; i++) {
+		e = &nfsrv_v3excl[i];
+		if (e->expiry != 0 && e->expiry >= now &&
+		    !nfsrv_v3excl_samefh(&e->fh, fh)) {
+			/* The oldest goes when all are in use. */
+			if (use == NULL || e->expiry < use->expiry)
+				use = e;
+			continue;
+		}
+		/* Free, out of time, or this file again: take it. */
+		use = e;
+		break;
+	}
+	use->fh = *fh;
+	use->uid = kauth_cred_geteuid(cred);
+	use->expiry = now + NFSRV_V3EXCL_SECS;
+	mutex_exit(&nfsrv_v3excl_lock);
+}
+
+/* Is this that SETATTR?  Yes once, for the user that made the file. */
+static bool
+nfsrv_v3excl_setattr(const nfsrvfh_t *fh, kauth_cred_t cred)
+{
+	struct nfsrv_v3excl *e;
+	time_t now = time_uptime;
+	bool found = false;
+	int i;
+
+	mutex_enter(&nfsrv_v3excl_lock);
+	for (i = 0; i < NFSRV_V3EXCL_MAX; i++) {
+		e = &nfsrv_v3excl[i];
+		if (e->expiry == 0 || !nfsrv_v3excl_samefh(&e->fh, fh))
+			continue;
+		if (e->expiry >= now && e->uid == kauth_cred_geteuid(cred)) {
+			e->expiry = 0;
+			found = true;
+		}
+		break;
+	}
+	mutex_exit(&nfsrv_v3excl_lock);
+	return found;
+}
+
+/*
  * nfs setattr service
  */
 int
@@ -332,7 +440,7 @@ nfsrv_setattr(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 	struct mbuf *nam = nfsd->nd_nam;
 	char *dpos = nfsd->nd_dpos;
 	kauth_cred_t cred = nfsd->nd_cr;
-	struct vattr va, preat;
+	struct vattr va, preat, mva;
 	struct nfsv2_sattr *sp;
 	struct nfs_fattr *fp;
 	struct vnode *vp;
@@ -435,7 +543,18 @@ nfsrv_setattr(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 			lwp, 0)) != 0)
 			goto out;
 	}
-	error = VOP_SETATTR(vp, &va, cred);
+	/* The mode after an EXCLUSIVE CREATE: see nfsrv_v3excl_created(). */
+	if (v3 && va.va_mode != (mode_t)VNOVAL &&
+	    preat.va_uid == kauth_cred_geteuid(cred) &&
+	    nfsrv_v3excl_setattr(&nsfh, cred)) {
+		vattr_null(&mva);
+		mva.va_mode = va.va_mode;
+		mva.va_vaflags |= VA_NOACLCHECK;
+		error = VOP_SETATTR(vp, &mva, cred);
+		va.va_mode = VNOVAL;
+	}
+	if (!error)
+		error = VOP_SETATTR(vp, &va, cred);
 	postat_ret = VOP_GETATTR(vp, &va, cred);
 	if (!error)
 		error = postat_ret;
@@ -1683,6 +1802,13 @@ nfsrv_create(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *l
 			if (memcmp(cverf, oldverf, NFSX_V3CREATEVERF))
 				error = EEXIST;
 		}
+		/*
+		 * exclusive_flag is cleared when the file was made here, and
+		 * not when it was found with the same verifier: that CREATE
+		 * could be sent again for another turn.
+		 */
+		if (how == NFSV3CREATE_EXCLUSIVE && !exclusive_flag && !error)
+			nfsrv_v3excl_created(&nsfh, cred);
 		if (dirp) {
 			vn_lock(dirp, LK_SHARED | LK_RETRY);
 			diraft_ret = VOP_GETATTR(dirp, &diraft, cred);

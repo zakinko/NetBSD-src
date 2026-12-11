@@ -1016,6 +1016,7 @@ nfsrv_init(int terminating)
 	if (!terminating) {
 		mutex_init(&nfsd_lock, MUTEX_DRIVER, IPL_SOFTNET);
 		cv_init(&nfsd_initcv, "nfsdinit");
+		nfsrv_v3excl_init();
 	}
 
 	mutex_enter(&nfsd_lock);
@@ -1037,6 +1038,7 @@ nfsrv_init(int terminating)
 		KASSERT(TAILQ_EMPTY(&nfssvc_sockpending));
 		mutex_exit(&nfsd_lock);
 		nfsrv_cleancache();	/* And clear out server cache */
+		nfsrv_v3excl_clear();
 	} else {
 		mutex_exit(&nfsd_lock);
 		nfs_pub.np_valid = 0;
@@ -1064,6 +1066,7 @@ nfsrv_fini(void)
 
 	nfsrv_init(true);
 	cv_destroy(&nfsd_initcv);
+	nfsrv_v3excl_fini();
 	mutex_destroy(&nfsd_lock);
 }	
 

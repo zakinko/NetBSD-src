@@ -631,6 +631,7 @@ int	vn_bwrite(void *);
 #define	VN_LEASE_READ	1	/* see vn_lease_break() */
 #define	VN_LEASE_WRITE	2
 #define	VN_LEASE_TRUNC	4	/* with WRITE: blocks may be freed */
+#define	VN_LEASE_NOWAIT	8	/* start the recall, do not wait for it */
 void	vn_lease_set(void (*)(struct vnode *, u_int));
 void	vn_lease_break(struct vnode *, u_int);
 bool	vn_lease_active(void);

@@ -98,10 +98,16 @@ deleg_lease_hook(struct vnode *vp, u_int what)
 
 	if ((what & VN_LEASE_TRUNC) != 0)
 		nfsv4_layout_blk_wait(vp);
-	what &= VN_LEASE_READ | VN_LEASE_WRITE;
 	if (atomic_load_relaxed(&deleg_count) == 0)
 		return;
 	mutex_enter(&nfsv4_state_lock);
+	if ((what & VN_LEASE_NOWAIT) != 0) {
+		(void)nfsv4_deleg_conflict(vp, NULL, 0,
+		    what & (VN_LEASE_READ | VN_LEASE_WRITE));
+		mutex_exit(&nfsv4_state_lock);
+		return;
+	}
+	what &= VN_LEASE_READ | VN_LEASE_WRITE;
 	while (nfsv4_deleg_conflict(vp, NULL, 0, what) != NFS4_OK)
 		(void)cv_timedwait(&nfsv4_state_cv, &nfsv4_state_lock, hz);
 	mutex_exit(&nfsv4_state_lock);

@@ -180,7 +180,10 @@ const struct fileops vnops = {
  * exclusive lease minds.  VN_LEASE_TRUNC comes with VN_LEASE_WRITE where
  * the size may go down and blocks be freed: a pNFS block layout lets a
  * client write the file's blocks on the device itself, and they must
- * not be freed under it.
+ * not be freed under it.  VN_LEASE_NOWAIT starts the recall and returns:
+ * for a file system that learns under the vnode locks that a change
+ * reaches other files, such as an ACL that decides for the files of a
+ * directory, where waiting could hold up the holder's own recall.
  */
 static void (*vn_lease_hook)(struct vnode *, u_int);
 static krwlock_t vn_lease_lock;

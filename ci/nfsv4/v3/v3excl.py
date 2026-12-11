@@ -197,7 +197,11 @@ def main():
             plan.append((area + ' restart', fh, den))
     if opt['--restart']:
         print('restarting the server: %s' % opt['--restart'], flush=True)
-        subprocess.run(opt['--restart'], shell=True, check=True)
+        # As the user that sudo(8) came from: its ssh knows the VM.
+        c = ['sh', '-c', opt['--restart']]
+        if os.environ.get('SUDO_USER'):
+            c = ['sudo', '-H', '-u', os.environ['SUDO_USER']] + c
+        subprocess.run(c, check=True)
         n = NFS3(RPC(host, int(opt['--nfsport']), udp))
         for area, fh, den in [p for p in plan if p[0].endswith('restart')]:
             chk(area, 'setattr m1 mode 644 after restart', n.setattr(fh, M1, 0o644), den)

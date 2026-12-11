@@ -482,10 +482,12 @@ jobs:
       - name: The Linux client across a restart of the server
         if: contains(needs.build.outputs.tests, ' clients ')
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           VERS=4.1 sh ci/nfsv4/client-restart.sh "$PWD/out"
           VERS=4.0 sh ci/nfsv4/client-restart.sh "$PWD/out"
+          LOCAL=1 VERS=4.1 sh ci/nfsv4/client-restart.sh "$PWD/out"
+          LOCAL=1 VERS=4.0 sh ci/nfsv4/client-restart.sh "$PWD/out"
       - name: A FreeBSD VM, as the client of the everyday operations
         if: contains(needs.build.outputs.tests, ' clients ')
         continue-on-error: true

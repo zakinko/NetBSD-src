@@ -33,14 +33,19 @@ f() { ssh freebsd "$@"; }
 	t ssh freebsd "truncate -s 1000 $m/fb$MINOR/c && test \"\$(stat -f %z $m/fb$MINOR/h)\" = 1000"
 	t ssh freebsd "touch -t 200102030405.06 $m/fb$MINOR/a && test \"\$(stat -f %Sm -t %Y%m%d%H%M%S $m/fb$MINOR/a)\" = 20010203040506"
 	t ssh freebsd "mkdir -p $m/fb$MINOR/d/e/f && for i in 1 2 3 4 5 6 7 8 9 10; do : >$m/fb$MINOR/d/n\$i; done && test \"\$(ls $m/fb$MINOR/d | wc -l | tr -d ' ')\" = 11 && rm -rf $m/fb$MINOR/d"
+	# lockf(1) without -w opens the file read-only and its flock(2) is a
+	# write lock: the server answers NFS4ERR_OPENMODE (RFC 8881 s18.10.4
+	# leaves it to the file system).  Recorded, not counted.
+	echo '$ lockf without -w, on a read-only open'
+	ssh freebsd "lockf -k -t 0 $m/fb$MINOR/a true; echo rc \$?"
 	echo '$ a lock held on the server refuses the client'
 	ssh netbsd "/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 8" &
 	h=$!; sleep 3
-	t sh -c "! ssh freebsd 'lockf -k -t 0 $m/fb$MINOR/a true'"
+	t sh -c "! ssh freebsd 'lockf -k -w -t 0 $m/fb$MINOR/a true'"
 	wait $h
-	t ssh freebsd "lockf -k -t 0 $m/fb$MINOR/a true"
+	t ssh freebsd "lockf -k -w -t 0 $m/fb$MINOR/a true"
 	echo '$ a range held by the client refuses the server'
-	f "lockf -k $m/fb$MINOR/a sleep 600" &
+	f "lockf -k -w $m/fb$MINOR/a sleep 600" &
 	h=$!; sleep 3
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 0 </dev/null & p=\$!; sleep 3; if kill -0 \$p 2>/dev/null; then kill \$p; exit 1; fi; wait \$p'"
 	echo '$ restart of the server with that lock held'
@@ -49,7 +54,7 @@ f() { ssh freebsd "$@"; }
 	sleep 10
 	t ssh freebsd "stat $m/fb$MINOR/a"
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 0 </dev/null & p=\$!; sleep 3; if kill -0 \$p 2>/dev/null; then kill \$p; exit 1; fi; wait \$p'"
-	f "pkill -f 'lockf -k $m/fb$MINOR/a'" ; wait $h
+	f "pkill -f 'lockf -k -w $m/fb$MINOR/a'" ; wait $h
 	t ssh freebsd "echo after >>$m/fb$MINOR/a && test \"\$(cat $m/fb$MINOR/a | tr '\n' ' ')\" = 'hello after '"
 	t ssh freebsd "rm -rf $m/fb$MINOR"
 	t ssh freebsd "umount $m"

@@ -788,6 +788,8 @@ nfsv4_xdr_args(XDR *x, uint32_t op, uint32_t minor, union nfsv4_args *a)
 		return xdr_args_test_stateid(x, &a->test_stateid);
 	case NFSV4_OP_RECLAIM_COMPLETE:
 		return U32(x, &a->u32.value) && a->u32.value <= 1;
+	case NFSV4_OPX_CLIENT_CAPS:		/* bitmap4 cca_caps */
+		return nfsv4_xdr_bitmap(x, &a->getattr.mask);
 	default:			/* those with void arguments */
 		return true;
 	}

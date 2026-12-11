@@ -236,6 +236,28 @@
 #define	NFSV4_OP_RECLAIM_COMPLETE	58
 #define	NFSV4_OP_ILLEGAL	10044
 
+/*
+ * CLIENT_CAPS: the client says, as a bitmap4, which of the CC4_* below it
+ * knows, and the server answers with those it then applies to the client
+ * ID.  RFC 8178 s4.2 allows an operation to be added, and s4.4.3 has a
+ * server that does not know it say NFS4ERR_OP_ILLEGAL, which tells the
+ * client so.  It is of no RFC or draft.  RFC 8881 has 3 to 58, RFC 7862
+ * 59 to 71 and RFC 8276 72 to 75, and no IANA registry holds the numbers
+ * (RFC 8881 s22, RFC 8178 s11); 90 is a placeholder, left clear of the
+ * next ones.  The operation is known only while vfs.nfsv4.client_caps is
+ * set; NFSV4_OPX_CLIENT_CAPS is where it sits among the others here.
+ */
+#ifndef NFSV4_OP_CLIENT_CAPS
+#define	NFSV4_OP_CLIENT_CAPS	90
+#endif
+#define	NFSV4_OPX_CLIENT_CAPS	(NFSV4_OP_RECLAIM_COMPLETE + 1)
+#define	CC4_OWNER_RIGHTS	0	/* OWNER_RIGHTS@ in the acl and dacl */
+#define	CC4_CREATOR_WHO		1	/* CREATOR_OWNER@, CREATOR_GROUP@ */
+#define	CC4_MODE_FROM_ACL	2	/* defined only; never answered */
+#define	CC4_OWNER_CHMOD		3	/* defined only; never answered */
+#define	CC4_AUDIT_ALARM		4	/* defined only; never answered */
+#define	CC4_EXTWHO	((1U << CC4_OWNER_RIGHTS) | (1U << CC4_CREATOR_WHO))
+
 /* RFC 7531 s2, enum nfs_cb_opnum4; RFC 7530 s18 */
 #define	NFSV4_OP_CB_GETATTR	3
 #define	NFSV4_OP_CB_RECALL	4

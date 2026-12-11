@@ -986,6 +986,33 @@ nfsv4_op_reclaim_complete(struct nfsv4_compound *c, union nfsv4_args *a)
 	return st;
 }
 
+/*
+ * CLIENT_CAPS (nfsv4_proto.h): what the client knows, of the CC4_ bits,
+ * and back what this server then does for the client ID, which is where
+ * RFC 8178 s4.4.3 keeps knowing what the other side knows.  Bits it does
+ * not know are dropped, not refused: a refusal would not say which.
+ * CC4_OWNER_RIGHTS and CC4_CREATOR_WHO are applied together or not at
+ * all, as the ACL types here show every such ACE or none
+ * (nfsv4_extwho()).  A later one takes the place of an earlier one.
+ */
+uint32_t
+nfsv4_op_client_caps(struct nfsv4_compound *c, union nfsv4_args *a)
+{
+	const struct nfsv4_bitmap *bm = &a->getattr.mask;
+	uint32_t want, caps;
+
+	want = bm->bm_n > 0 ? bm->bm_w[0] : 0;
+	caps = 0;
+	if ((want & CC4_EXTWHO) == CC4_EXTWHO)
+		caps |= CC4_EXTWHO;
+	mutex_enter(&nfsv4_state_lock);
+	c->c_client->cl_caps = caps;
+	mutex_exit(&nfsv4_state_lock);
+	/* bitmap4 ccr_caps */
+	return nfsv4_xdr_u32(c->c_rx, 1) && nfsv4_xdr_u32(c->c_rx, caps) ?
+	    NFS4_OK : NFS4ERR_RESOURCE;
+}
+
 /* The seqid part of s8.2.4. */
 static uint32_t
 stateid_age(const struct nfsv4_stateid *si, const struct nfsv4_state *st)

@@ -186,8 +186,10 @@ nfsv4_extwho(const struct nfsv4_compound *c, int exflags)
 	if ((exflags & MNT_EXEXTWHOOLD) != 0)
 		return false;
 	return c->c_minor != 0 && c->c_client != NULL &&
-	    c->c_client->cl_extwho;
+	    (c->c_client->cl_extwho ||
+	    (c->c_client->cl_caps & CC4_EXTWHO) == CC4_EXTWHO);
 }
+
 
 /*
  * The type the acl and the dacl are read as for this request: every ACE

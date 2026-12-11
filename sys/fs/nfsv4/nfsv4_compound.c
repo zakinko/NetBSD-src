@@ -109,7 +109,7 @@ struct nfsv4_opdesc {
 	u_int		od_flags;
 };
 
-static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OP_RECLAIM_COMPLETE + 1] = {
+static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OPX_CLIENT_CAPS + 1] = {
 	/* Operations 0, 1 and 2 are not defined, RFC 7530 s15.2.4. */
 	[NFSV4_OP_ACCESS]	= { nfsv4_op_access,	NFSV4_OPF_FH },
 	[NFSV4_OP_CLOSE]	= { nfsv4_op_close,	NFSV4_OPF_FH },
@@ -190,6 +190,7 @@ static const struct nfsv4_opdesc nfsv4_ops[NFSV4_OP_RECLAIM_COMPLETE + 1] = {
 				  { nfsv4_op_destroy_clientid,
 				    NFSV4_OPF_NOSEQ | NFSV4_OPF_DS },
 	[NFSV4_OP_RECLAIM_COMPLETE] = { nfsv4_op_reclaim_complete, 0 },
+	[NFSV4_OPX_CLIENT_CAPS] = { nfsv4_op_client_caps, 0 },
 };
 
 static struct oncrpc_svc *nfsv4_svc;
@@ -390,7 +391,7 @@ wrongsec_next(struct nfsv4_compound *c, union nfsv4_args *a)
 			break;
 		default:			/* s2.6.3.1.1.7 */
 			r = op >= NFSV4_OP_ACCESS &&
-			    op < __arraycount(nfsv4_ops);
+			    op <= NFSV4_OP_RECLAIM_COMPLETE;
 			break;
 		}
 		break;
@@ -651,7 +652,10 @@ nfsv4_compound(struct oncrpc_req *rq, bool *drc)
 
 		/* RFC 7530 s15.2.4: outside the range, ILLEGAL is echoed. */
 		resop = op;
-		if (op < NFSV4_OP_ACCESS || op > maxop) {
+		if (op == NFSV4_OP_CLIENT_CAPS && minor != 0 &&
+		    nfsv4_client_caps != 0)
+			op = NFSV4_OPX_CLIENT_CAPS;
+		else if (op < NFSV4_OP_ACCESS || op > maxop) {
 			resop = NFSV4_OP_ILLEGAL;
 			if (status == NFS4_OK)
 				status = NFS4ERR_OP_ILLEGAL;
@@ -861,6 +865,16 @@ nfsv4_sysctl_exchid_extwho(SYSCTLFN_ARGS)
 	nfsv4_exchid_extwho = v;
 	return 0;
 }
+
+/*
+ * vfs.nfsv4.client_caps: whether CLIENT_CAPS (nfsv4_proto.h) is an
+ * operation here.  0, the default, leaves it NFS4ERR_OP_ILLEGAL, as it
+ * was.  A client ID keeps what it was told while it was set.
+ */
+int nfsv4_client_caps = 0;
+/* Clear of RFC 8881, RFC 7862 and RFC 8276, and of OP_ILLEGAL. */
+CTASSERT(NFSV4_OP_CLIENT_CAPS > 75 &&
+    NFSV4_OP_CLIENT_CAPS != NFSV4_OP_ILLEGAL);
 
 /* Of the numbers this server has no attribute for; see nfsv4_proto.h. */
 static int
@@ -1127,6 +1141,10 @@ nfsv4_sysctl_init(void)
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "exchid_extwho", SYSCTL_DESCR("EXCHANGE_ID flag of clients that know the extended who of ACEs, a placeholder; 0 for none"),
 	    nfsv4_sysctl_exchid_extwho, 0, NULL, 0,
+	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "client_caps", SYSCTL_DESCR("Take CLIENT_CAPS, an operation of a placeholder number, where clients list what they know"),
+	    NULL, 0, &nfsv4_client_caps, 0,
 	    CTL_VFS, node->sysctl_num, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&nfsv4_sysctllog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "acl_choice", SYSCTL_DESCR("Serve the ACL_Choice attribute of a draft, and its errors"),

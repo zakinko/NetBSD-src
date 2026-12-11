@@ -1151,6 +1151,7 @@ nfsv4_xattr_op(struct nfsv4_compound *c, uint32_t op, union nfsv4_args *a,
 	case NFSV4_OP_SETCLIENTID:
 	case NFSV4_OP_SETCLIENTID_CONFIRM:
 	case NFSV4_OP_VERIFY:
+	case NFSV4_OPX_CLIENT_CAPS:	/* of the client ID, not the handle */
 		return (*dflt)(c, a);
 	case NFSV4_OP_LOOKUPP:
 		return xa_op_lookupp(c, a);

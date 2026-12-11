@@ -329,6 +329,7 @@ uint32_t nfsv4_acl_create(struct nfsv4_compound *, struct vnode *,
 extern int nfsv4_excl_inherit;
 extern int nfsv4_create_mode_mask;
 extern uint32_t nfsv4_exchid_extwho;
+extern int nfsv4_client_caps;
 extern int nfsv4_acl_choice;
 extern int nfsv4_acl_choice_attr;
 extern int nfsv4_create_acl_asgiven;
@@ -387,6 +388,7 @@ uint32_t nfsv4_op_destroy_session(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_exchange_id(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_free_stateid(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_reclaim_complete(struct nfsv4_compound *, union nfsv4_args *);
+uint32_t nfsv4_op_client_caps(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_secinfo_no_name(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_sequence(struct nfsv4_compound *, union nfsv4_args *);
 uint32_t nfsv4_op_set_ssv(struct nfsv4_compound *, union nfsv4_args *);

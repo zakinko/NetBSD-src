@@ -81,7 +81,7 @@ jobs:
       - run: sh ci/nfsv4/build.sh modules "$PWD/nb" "$PWD/out"
       # ZFS failing must not keep FFS and tmpfs from being measured.
       - continue-on-error: true
-        if: (github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(steps.select.outputs.tests, ' ownerrights ') || contains(steps.select.outputs.tests, ' draft06 ')
+        if: (github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(steps.select.outputs.tests, ' ownerrights ') || contains(steps.select.outputs.tests, ' draft06 ') || contains(steps.select.outputs.tests, ' aclscope ')
         run: sh ci/nfsv4/zfs-module.sh "$(cat ci/nfsv4/zfs-sha)" "$PWD/nb" "$PWD/out"
       # The heavy stage, and a push that changes the script itself.
       - if: (github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(steps.select.outputs.tests, ' each ')
@@ -137,7 +137,7 @@ jobs:
           scp ci/nfsv4/ctime.c ci/nfsv4/ctime.sh netbsd:/var/tmp/nfsv4/
           ssh netbsd 'sh /var/tmp/nfsv4/ctime.sh' | tee out/ctime-stock.txt
       - name: The ZFS userland, on the stock kernel
-        if: (github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' ownerrights ') || contains(needs.build.outputs.tests, ' draft06 ')
+        if: (github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' ownerrights ') || contains(needs.build.outputs.tests, ' draft06 ') || contains(needs.build.outputs.tests, ' aclscope ')
         continue-on-error: true
         run: |
           ssh netbsd 'mkdir -p /var/tmp/nfsv4'
@@ -302,6 +302,24 @@ jobs:
       - name: Referrals
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' fsloc '))
         run: PYNFS_ARGS='--usespecial=/export/ref/there fslocations' sh ci/nfsv4/pynfs.sh "$PWD/out" /export/pynfs pynfs-fsloc
+      - name: aclscope=directory on the server itself, file as the control
+        if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          scp ci/nfsv4/aclscope-local.sh ci/nfsv4/aclscope-bench.sh ci/nfsv4/aclscope-bench.c netbsd:/var/tmp/nfsv4/
+          ssh netbsd 'export LD_LIBRARY_PATH=/lib; sh /var/tmp/nfsv4/aclscope-local.sh tank' 2>&1 | tee out/aclscope-local.txt
+          grep -c '^PASS directory' out/aclscope-local.txt | grep -qx 6
+      - name: aclscope=directory from the Linux client
+        if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))
+        continue-on-error: true
+        timeout-minutes: 40
+        run: sh ci/nfsv4/aclscope-linux.sh "$PWD/out"; tail -3 out/aclscope-linux.txt
+      - name: aclscope=directory, the cost of stat and open
+        if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))
+        continue-on-error: true
+        timeout-minutes: 40
+        run: ssh netbsd 'export LD_LIBRARY_PATH=/lib; sh /var/tmp/nfsv4/aclscope-bench.sh /var/tmp/nfsv4' 2>&1 | tee out/aclscope-bench.txt
       - name: OWNER_RIGHTS@ in a group area on ZFS, from the Linux client
         id: or_linux
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' ownerrights '))

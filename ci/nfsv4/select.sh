@@ -40,6 +40,7 @@ for f in $(git diff --name-only "$base" "$head"); do
 					add ownerrights;;
 	ci/nfsv4/exid*.py|ci/nfsv4/draft06.py|ci/nfsv4/aclraw.c|sys/kern/subr_acl_nfs4.c|sys/sys/acl.h)
 					add ownerrights;;
+	ci/nfsv4/aclscope-*)		add aclscope;;
 	ci/nfsv4/owner.py)		add owner;;
 	ci/nfsv4/retention.py)		add retention;;
 	ci/nfsv4/dacl.py)		add dacl;;

@@ -313,7 +313,7 @@ jobs:
       - name: aclscope=directory from the Linux client
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))
         continue-on-error: true
-        timeout-minutes: 40
+        timeout-minutes: 70
         run: sh ci/nfsv4/aclscope-linux.sh "$PWD/out"; cat out/aclscope-linux.txt
       - name: aclscope=directory, the cost of stat and open
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))

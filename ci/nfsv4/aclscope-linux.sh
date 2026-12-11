@@ -12,7 +12,7 @@ VERS=${VERS:-4.1}
 LOG=$OUT/aclscope-linux.txt
 exec >"$LOG" 2>&1
 set -x
-sudo apt-get install -y -q nfs-common nfs4-acl-tools rsync vim-tiny bc >/dev/null 2>&1
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q nfs-common nfs4-acl-tools rsync vim-tiny bc tcpdump tshark strace >/dev/null 2>&1
 sudo modprobe nfs || {
 	sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" >/dev/null 2>&1
 	sudo modprobe nfs
@@ -66,24 +66,30 @@ for s in directory file; do
 		a=$(srvacl $s f)
 		sudo -u nu1 cat $m/f >/dev/null 2>&1; r=$?
 		[ "$a" = "$b" ] && same=same || same=CHANGED
-		echo "chmod $md rc=$rc mode=$(stat -c %a $m/f) acl=$same nu1-read-rc=$r"
+		echo "chmod $md rc=$rc mode=$(sudo stat -c %a $m/f) acl=$same nu1-read-rc=$r"
 	done
 	echo "--- server getfacl after the chmods"; srvacl $s f
 	sudo -u nu1 chmod 0644 $m/f
 	echo "=== aclscope=$s: nfs4_setfacl on the file"
+	sudo timeout 20 tcpdump -i lo -s 0 -w /tmp/as-$s.pcap port 2049 >/dev/null 2>&1 &
+	sleep 2
 	sudo -u nu1 nfs4_setfacl -a A::5002:r $m/f; echo "nu1 nfs4_setfacl rc=$?"
 	sudo nfs4_setfacl -a A::5002:r $m/f; echo "root nfs4_setfacl rc=$?"
+	sleep 2; sudo pkill -INT -x tcpdump; sleep 1
+	echo "--- NFS status of the SETATTR replies (tshark)"
+	sudo tshark -r /tmp/as-$s.pcap -Y 'nfs.opcode == 34 && rpc.msgtyp == 1' -T fields -e nfs.opcode -e nfs.nfsstat4 2>/dev/null | sort | uniq -c
 	echo "=== aclscope=$s: tools that carry modes, as nu1"
 	sudo -u nu1 sh -c "cd /home/nu1 && mkdir -p src && echo src1 > src/a && chmod 0600 src/a && echo src2 > src/b && chmod 0640 src/b && tar cf src.tar src && echo plain > p && chmod 0755 p"
 	b=$(srvacl $s f)
 	sudo -u nu1 vim.tiny -u NONE -i NONE -n -es -c 's/hello/edited/' -c 'wq' $m/f
 	echo "vi (in place) rc=$? content=$(sudo cat $m/f)"
 	sudo -u nu1 vim.tiny -u NONE -i NONE -n -es -c 'set backupcopy=no writebackup' -c 's/edited/renamed/' -c 'wq' $m/f
-	echo "vi (backupcopy=no) rc=$? content=$(sudo cat $m/f) mode=$(stat -c %a $m/f)"
+	echo "vi (backupcopy=no) rc=$? content=$(sudo cat $m/f) mode=$(sudo stat -c %a $m/f)"
 	sudo -u nu1 sed -i 's/renamed/sed/' $m/f; echo "sed -i rc=$? content=$(sudo cat $m/f)"
-	sudo -u nu1 cp -p /home/nu1/p $m/p; echo "cp -p rc=$? mode=$(stat -c %a $m/p) content=$(sudo cat $m/p)"
-	sudo -u nu1 tar -xpf /home/nu1/src.tar -C $m; echo "tar -xpf rc=$? modes=$(stat -c %a $m/src/a $m/src/b | tr '\n' ' ')"
-	sudo -u nu1 rsync -a /home/nu1/src/ $m/rs/; echo "rsync -a rc=$? modes=$(stat -c %a $m/rs/a $m/rs/b 2>&1 | tr '\n' ' ')"
+	sudo -u nu1 strace -f -e trace=chmod,fchmod,fchmodat,setxattr,fsetxattr,lsetxattr cp -p /home/nu1/p $m/p.st 2>&1 | grep -v "^+++\|resumed" | tail -6
+	sudo -u nu1 cp -p /home/nu1/p $m/p; echo "cp -p rc=$? mode=$(sudo stat -c %a $m/p) content=$(sudo cat $m/p)"
+	sudo -u nu1 tar -xpf /home/nu1/src.tar -C $m; echo "tar -xpf rc=$? (want 600 640) modes=$(sudo stat -c %a $m/src/a $m/src/b | tr '\n' ' ')"
+	sudo -u nu1 rsync -a /home/nu1/src/ $m/rs/; echo "rsync -a rc=$? (want 600 640) modes=$(sudo stat -c %a $m/rs/a $m/rs/b 2>&1 | tr '\n' ' ')"
 	[ "$(srvacl $s f)" = "$b" ] && echo "acl of f after the tools: same" || { echo "acl of f after the tools: CHANGED"; srvacl $s f; }
 	echo "--- server getfacl of files the tools made"
 	for x in p src/a rs/b; do echo "$x:"; srvacl $s $x; done
@@ -98,13 +104,13 @@ mkdir -p $flip; chmod 1777 $flip
 # watch test|cat WANTRC SERVERCMD: seconds from the change on the server
 # to the new answer, from one long-lived shell of nu2's (Linux does not
 # trust an access cache entry older than the caller's login, so a new
-# sudo for every check would not see the cache), or never in 180 s.
+# sudo for every check would not see the cache), or never in 120 s.
 watch() {
 	rm -f $flip/t
 	sudo -u nu2 bash -c '
 		f=$1; how=$2; want=$3; out=$4
 		if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
-		end=$((SECONDS + 180))
+		end=$((SECONDS + 120))
 		while [ $SECONDS -lt $end ]; do
 			if [ $how = test ]; then test -r $f; else cat $f >/dev/null 2>&1; fi
 			[ $? -eq $want ] && { date +%s.%N > $out; exit 0; }
@@ -119,14 +125,18 @@ watch() {
 }
 GRANT='setfacl -a 0 user:nu2:raRcs:fdi:allow /tank/asdirectory/d'
 REVOKE='setfacl -x 0 /tank/asdirectory/d'
+for dl in default 0; do
+[ $dl = 0 ] && vm "sysctl -w vfs.nfsv4.delegations=0"
+vm "sysctl vfs.nfsv4.delegations"
 for opts in "" actimeo=10 actimeo=30 noac; do
 	sudo umount /mnt/asdirectory
 	mnt directory "$opts"
 	echo "=== [${opts:-default}] $(grep ' /mnt/asdirectory ' /proc/mounts | grep -o 'ac[a-z]*=[0-9]*' | tr '\n' ' ')"
 	for how in test cat; do
-		echo "[${opts:-default}] grant $how seconds: $(watch $how 0 "$GRANT")"
-		echo "[${opts:-default}] revoke $how seconds: $(watch $how 1 "$REVOKE")"
+		echo "[deleg=$dl ${opts:-default}] grant $how seconds: $(watch $how 0 "$GRANT")"
+		echo "[deleg=$dl ${opts:-default}] revoke $how seconds: $(watch $how 1 "$REVOKE")"
 	done
+done
 done
 
 echo "=== rename and hard links across directories"

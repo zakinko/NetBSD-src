@@ -309,7 +309,7 @@ jobs:
         run: |
           scp ci/nfsv4/aclscope-local.sh ci/nfsv4/aclscope-bench.sh ci/nfsv4/aclscope-bench.c netbsd:/var/tmp/nfsv4/
           ssh netbsd 'export LD_LIBRARY_PATH=/lib; sh /var/tmp/nfsv4/aclscope-local.sh tank' 2>&1 | tee out/aclscope-local.txt
-          grep -c '^PASS directory' out/aclscope-local.txt | grep -qx 7
+          grep -c '^PASS directory' out/aclscope-local.txt | grep -qx 8
       - name: aclscope=directory from the Linux client
         if: ((github.event_name == 'workflow_dispatch' && inputs.only == '') || contains(needs.build.outputs.tests, ' aclscope '))
         continue-on-error: true

@@ -151,9 +151,27 @@ c7() {	# chflags as AFS stores status: who has w on the directory, and root
 	must "root chflags dump" chflags dump $f
 }
 
+c8() {	# a directory's status, as AFS stores it: delete or insert on its own ACL
+	d=$T/d2
+	dset() { chmod 0700 $d && setfacl -b $d && setfacl -a 0 user:$U1:$1::allow $d; }
+	mkdir $d && dset aAs || { why=setup; return 1; }
+	mustnot "u1 (A only) chmod dir" as $U1 chmod 0750 $d || return 1
+	mustnot "u1 (A only) chflags dir" as $U1 chflags nodump $d || return 1
+	dset aDs
+	must "u1 (delete_child) chmod dir" as $U1 chmod 0750 $d || return 1
+	must "u1 (delete_child) chflags dir" as $U1 chflags nodump $d || return 1
+	chflags dump $d
+	dset aws
+	must "u1 (add_file) chmod dir" as $U1 chmod 0755 $d || return 1
+	must "u1 (add_file) chflags dir" as $U1 chflags nodump $d || return 1
+	dset as
+	mustnot "u1 (none) chmod dir" as $U1 chmod 0700 $d || return 1
+	must "root chmod dir" chmod 0700 $d
+}
+
 npass=0 nfail=0
 for scope in file directory; do
-	for c in ${CASES:-c1 c2 c3 c4 c5 c6 c7}; do
+	for c in ${CASES:-c1 c2 c3 c4 c5 c6 c7 c8}; do
 		zfs destroy -r $FS 2>/dev/null
 		zfs create -o aclinherit=passthrough -o aclscope=$scope $FS ||
 		    { echo "FAIL $scope $c: zfs create"; nfail=$((nfail + 1)); continue; }

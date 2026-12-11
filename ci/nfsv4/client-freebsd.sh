@@ -51,7 +51,10 @@ f() { ssh freebsd "$@"; }
 	echo '$ restart of the server with that lock held'
 	ssh netbsd 'sh /var/tmp/nfsv4/restart.sh'
 	t ssh freebsd "stat $m/fb$MINOR/a"
-	sleep 10
+	# A 4.0 client finds the restart at its next RENEW: past a lease
+	# (90 seconds) it has reclaimed.  Before that a process on the
+	# server can take the range, which RFC 7530 s9.6.2 does not forbid.
+	sleep 95
 	t ssh freebsd "stat $m/fb$MINOR/a"
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 0 </dev/null & p=\$!; sleep 3; if kill -0 \$p 2>/dev/null; then kill \$p; exit 1; fi; wait \$p'"
 	f "pkill -f 'lockf -k -w $m/fb$MINOR/a'" ; wait $h

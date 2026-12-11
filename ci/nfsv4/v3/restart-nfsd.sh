@@ -1,17 +1,23 @@
 #!/bin/sh
 # In the VM: stop nfsd(8) and start it again as v3-server-nb.sh did, for
 # v3excl.py.  The last nfsd to exit has the kernel forget what the
-# server held (nfsrv_init()).  Fails if the old processes do not go.
+# server held (nfsrv_init()).  Fails if no nfsd was there, or if the old
+# ones do not go.
 set -u
-echo "nfsd was: $(pgrep -x nfsd | tr '\n' ' ')"
-pkill -x nfsd
+pids() { ps -ax -o pid=,command= | awk '$2 ~ /(^|\/)nfsd:?$/ { print $1 }' | tr '\n' ' '; }
+ps -ax -o pid,ppid,stat,command | grep -i '[n]fs'
+old=$(pids)
+echo "nfsd was: $old"
+[ -n "$old" ] || exit 1
+kill $old
 i=0
-while pgrep -x nfsd >/dev/null; do
+while [ -n "$(pids)" ]; do
 	i=$((i + 1))
-	[ $i -lt 20 ] || { echo "nfsd did not exit"; exit 1; }
+	[ $i -lt 20 ] || { echo "nfsd did not exit: $(pids)"; exit 1; }
 	sleep 1
 done
 /usr/sbin/nfsd -u -n 4 || exit 1
 sleep 2
-echo "nfsd is: $(pgrep -x nfsd | tr '\n' ' ')"
-pgrep -x nfsd >/dev/null
+new=$(pids)
+echo "nfsd is: $new"
+[ -n "$new" ]

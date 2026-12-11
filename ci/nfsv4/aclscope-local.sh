@@ -135,9 +135,25 @@ c6() {	# zfs_aclscope_links lists files linked across directories (made before)
 	must "rc 0 with no cross link" zfs_aclscope_links $T
 }
 
+c7() {	# chflags as AFS stores status: who has w on the directory, and root
+	d=$T/d f=$T/d/f
+	mkdir $d && diracl $d $U1 $DIRRW $FILERW $U2 x s || { why=setup; return 1; }
+	must "u1 create" as $U1 "echo hello > $f" || return 1
+	must "u1 (owner, A) chflags nodump" as $U1 chflags nodump $f || return 1
+	must "u1 (owner, A) chflags dump" as $U1 chflags dump $f || return 1
+	diracl $d $U1 $DIRRW s $U2 x aAs
+	mustnot "u1 (owner, no A) chflags nodump" as $U1 chflags nodump $f || return 1
+	ls -lo $f | grep -q nodump && { why="nodump set by owner without A"; return 1; }
+	must "u2 (not owner, A) chflags nodump" as $U2 chflags nodump $f || return 1
+	ls -lo $f | grep -q nodump || { why="nodump not set by u2"; return 1; }
+	diracl $d $U1 $DIRRW s $U2 x s
+	mustnot "u2 (no A) chflags dump" as $U2 chflags dump $f || return 1
+	must "root chflags dump" chflags dump $f
+}
+
 npass=0 nfail=0
 for scope in file directory; do
-	for c in c1 c2 c3 c4 c5 c6; do
+	for c in ${CASES:-c1 c2 c3 c4 c5 c6 c7}; do
 		zfs destroy -r $FS 2>/dev/null
 		zfs create -o aclinherit=passthrough -o aclscope=$scope $FS ||
 		    { echo "FAIL $scope $c: zfs create"; nfail=$((nfail + 1)); continue; }

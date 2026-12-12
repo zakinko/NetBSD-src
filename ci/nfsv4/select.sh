@@ -60,7 +60,7 @@ for f in $(git diff --name-only "$base" "$head"); do
 	ci/nfsv4/pnfs-ff.sh|ci/nfsv4/nfs3tcp.c)	add pnfsff;;
 	ci/nfsv4/iscsi-probe.sh)	add iscsi;;
 	ci/nfsv4/t41b.py)		add t41b;;
-	ci/nfsv4/client-restart.sh|ci/nfsv4/client-freebsd.sh|ci/nfsv4/rangetry.c)
+	ci/nfsv4/client-restart.sh|ci/nfsv4/client-freebsd.sh|ci/nfsv4/rangetry.c|ci/nfsv4/rangeget.c)
 					add clients;;
 	ci/nfsv4/t40rm.py)		add t40rm;;
 	ci/nfsv4/pynfs42/*)		add v42;;

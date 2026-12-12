@@ -16,8 +16,8 @@ t() {
 f() { ssh freebsd "$@"; }
 {
 	f uname -a
-	scp -q "$(dirname "$0")/rangetry.c" netbsd:/var/tmp/nfsv4/ &&
-	    ssh netbsd 'cc -o /var/tmp/nfsv4/rangetry /var/tmp/nfsv4/rangetry.c'
+	scp -q "$(dirname "$0")/rangetry.c" "$(dirname "$0")/rangeget.c" netbsd:/var/tmp/nfsv4/ &&
+	    ssh netbsd 'cc -o /var/tmp/nfsv4/rangetry /var/tmp/nfsv4/rangetry.c && cc -o /var/tmp/nfsv4/rangeget /var/tmp/nfsv4/rangeget.c'
 	scp -q "$(dirname "$0")/rangetry.c" freebsd:/root/ && f 'cc -o /root/rangetry /root/rangetry.c'
 	# Numeric owners with AUTH_SYS, as the server sends them (s5.9).
 	f 'sysctl vfs.nfs.enable_uidtostring=1 vfs.nfsd.enable_stringtouid=1 >/dev/null 2>&1; mkdir -p /mnt/fb'
@@ -48,13 +48,16 @@ f() { ssh freebsd "$@"; }
 	f "lockf -k -w $m/fb$MINOR/a sleep 600" &
 	h=$!; sleep 3
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 0 </dev/null & p=\$!; sleep 3; if kill -0 \$p 2>/dev/null; then kill \$p; exit 1; fi; wait \$p'"
+	echo '$ the server sees the lock, before the restart'
+	t ssh netbsd "/var/tmp/nfsv4/rangeget $X/fb$MINOR/a"
 	echo '$ restart of the server with that lock held'
 	ssh netbsd 'sh /var/tmp/nfsv4/restart.sh'
 	t ssh freebsd "stat $m/fb$MINOR/a"
-	# A 4.0 client finds the restart at its next RENEW: past a lease
-	# (90 seconds) it has reclaimed.  Before that a process on the
-	# server can take the range, which RFC 7530 s9.6.2 does not forbid.
-	sleep 95
+	# The client reclaims on its own schedule (a 4.0 client at its next
+	# RENEW).  Look without taking: F_GETLK on the server, each 5 s.
+	i=0; while ! ssh netbsd "/var/tmp/nfsv4/rangeget $X/fb$MINOR/a" 2>/dev/null && [ $i -lt 48 ]; do
+		sleep 5; i=$((i+1)); done
+	echo "the lock is back on the server after about $((i * 5))s (48 = never, 240s)"
 	t ssh freebsd "stat $m/fb$MINOR/a"
 	t sh -c "! ssh netbsd '/var/tmp/nfsv4/lockhold $X/fb$MINOR/a 0 </dev/null & p=\$!; sleep 3; if kill -0 \$p 2>/dev/null; then kill \$p; exit 1; fi; wait \$p'"
 	f "pkill -f 'lockf -k -w $m/fb$MINOR/a'" ; wait $h

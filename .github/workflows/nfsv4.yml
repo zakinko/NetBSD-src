@@ -500,7 +500,7 @@ jobs:
       - name: The FreeBSD client
         if: contains(needs.build.outputs.tests, ' clients ')
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 40
         run: |
           ssh -f -N -o ExitOnForwardFailure=yes -R 2049:127.0.0.1:2049 freebsd
           sleep 2

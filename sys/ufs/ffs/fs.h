@@ -354,7 +354,9 @@ struct fs {
 	u_int32_t fs_avgfilesize;	/* expected average file size */
 	u_int32_t fs_avgfpdir;		/* expected # of files per directory */
 	int32_t	 fs_save_cgsize;	/* save real cg size to use fs_bsize */
-	int32_t	 fs_sparecon32[26];	/* reserved for future constants */
+	int64_t	 fs_mtime;		/* last mount or fsck time (FBSD) */
+	int32_t	 fs_sujfree;		/* SUJ free list (FBSD, unused) */
+	int32_t	 fs_sparecon32[23];	/* reserved for future constants */
 	uint32_t fs_flags;		/* see FS_ flags below */
 /* back to stuff that has been around a while (again) */
 	int32_t	 fs_contigsumsize;	/* size of cluster summary array */
@@ -429,7 +431,7 @@ struct fs {
  */
 #define	FS_UNCLEAN	0x001	/* file system not clean at mount (unused) */
 #define	FS_DOSOFTDEP	0x002	/* file system using soft dependencies */
-#define	FS_NEEDSFSCK	0x004	/* needs sync fsck (FreeBSD compat, unused) */
+#define	FS_NEEDSFSCK	0x004	/* needs sync fsck (FreeBSD compat) */
 #define	FS_SUJ		0x008	/* file system using journaled softupdates */
 #define	FS_POSIX1EACLS	0x010	/* file system has POSIX.1e ACLs enabled */
 #define	FS_ACLS		FS_POSIX1EACLS	/* alias */
@@ -443,9 +445,20 @@ struct fs {
 #define	FS_TRIM		0x400	/* discard deleted blocks in storage layer */
 #define	FS_NFS4ACLS	0x800	/* file system has NFSv4 ACLs enabled */
 
+/*
+ * FS_SUJ is kept, but the journal is neither used nor written.  FreeBSD's
+ * fsck trusts the journal while the di_modrev of its inode is the fs_mtime
+ * of the superblock, so fs_mtime has to change before anything is written.
+ * While such a file system is mounted for writing, FS_NEEDSFSCK is set on
+ * disk, so that FreeBSD checks all of it, and in the foreground, after a
+ * crash.
+ */
+
 /* File system flags that are ok for NetBSD if set in fs_flags */
-#define	FS_KNOWN_FLAGS	(FS_DOSOFTDEP | FS_DOWAPBL | FS_DOQUOTA2 | \
+#define	FS_KNOWN_FLAGS	(FS_DOSOFTDEP | FS_SUJ | FS_DOWAPBL | FS_DOQUOTA2 | \
 	FS_POSIX1EACLS | FS_NFS4ACLS)
+#define	FS_UNKNOWN_FLAGS(flags)						\
+	((flags) & ~(FS_KNOWN_FLAGS | ((flags) & FS_SUJ ? FS_NEEDSFSCK : 0)))
 
 /*
  * File system internal flags, also in fs_flags.

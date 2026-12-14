@@ -47,17 +47,17 @@ typedef	vaddr_t		db_addr_t;	/* address - unsigned */
 #define	DDB_EXPR_FMT	"l"		/* expression is long */
 typedef	long		db_expr_t;	/* expression - signed */
 struct powerpc_saved_state {
-	u_int32_t	r[32];		/* data registers */
-	u_int32_t	iar;
-	u_int32_t	msr;
-	u_int32_t	lr;
-	u_int32_t	ctr;
-	u_int32_t	cr;
-	u_int32_t	xer;
-	u_int32_t	mq;
-	u_int32_t	dear;
-	u_int32_t	esr;
-	u_int32_t	pid;
+	register_t	r[32];		/* data registers */
+	register_t	iar;
+	register_t	msr;
+	register_t	lr;
+	register_t	ctr;
+	register_t	cr;
+	register_t	xer;
+	register_t	mq;
+	register_t	dear;
+	register_t	esr;
+	register_t	pid;
 };
 typedef struct powerpc_saved_state db_regs_t;
 extern	db_regs_t	ddb_regs;		/* register state */

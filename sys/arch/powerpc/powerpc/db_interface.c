@@ -233,7 +233,7 @@ kdb_trap(int type, void *v)
 #endif	/* MULTIPROCESSOR */
 
 	s = splhigh();
-	memcpy(DDB_REGS->r, tf->tf_fixreg, 32 * sizeof(u_int32_t));
+	memcpy(DDB_REGS->r, tf->tf_fixreg, sizeof(DDB_REGS->r));
 	DDB_REGS->iar = tf->tf_srr0;
 	DDB_REGS->msr = tf->tf_srr1;
 	DDB_REGS->lr = tf->tf_lr;
@@ -274,7 +274,7 @@ kdb_trap(int type, void *v)
 		}
 	}
 
-	memcpy(tf->tf_fixreg, DDB_REGS->r, 32 * sizeof(u_int32_t));
+	memcpy(tf->tf_fixreg, DDB_REGS->r, sizeof(DDB_REGS->r));
 	tf->tf_srr0 = DDB_REGS->iar;
 	tf->tf_srr1 = DDB_REGS->msr;
 	tf->tf_lr = DDB_REGS->lr;

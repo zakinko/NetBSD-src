@@ -51,6 +51,12 @@ CFLAGS+=	${${ACTIVE_CC} == "gcc":? -misel :}
 CFLAGS+=	${${ACTIVE_CC} == "gcc":? -msdata=none :}
 CFLAGS+=	-msoft-float
 CFLAGS+=	${CCPUOPTS}
+.if ${MACHINE_ARCH} == "powerpc64"
+# The ".FN" entry point symbols of the ELF V1 ABI are optional (3.2.5), and
+# gcc leaves them out unless asked.  Without them the only text symbols are
+# those of the assembly files, and ddb names every C function after one.
+CFLAGS+=	${${ACTIVE_CC} == "gcc":? -mcall-aixdesc :}
+.endif
 AFLAGS+=	${AOPTS} -D_NOREGNAMES
 
 ##

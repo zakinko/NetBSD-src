@@ -1504,8 +1504,7 @@ decrintr:
 /*
  * Deliberate entry to ddbtrap
  */
-	.globl	_C_LABEL(ddb_trap)
-_C_LABEL(ddb_trap):
+ENTRY_NOPROFILE(ddb_trap)
 	mtsprg1	%r1
 	mfmsr	%r3
 	mtsrr1	%r3

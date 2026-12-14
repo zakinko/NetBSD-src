@@ -207,16 +207,14 @@ __start:
 #if defined (PMAC_G5)
 /* Return all 64 bits of HID4 */
 	.text
-	.globl _C_LABEL(mfhid4)
-_C_LABEL(mfhid4):
+ENTRY_NOPROFILE(mfhid4)
 	mfspr	%r4, SPR_HID4 
 	std	%r4, 0(%r3)
 	blr
 
 /* Set all 64 bits of HID4 */
 	.text
-	.globl _C_LABEL(mthid4)
-_C_LABEL(mthid4):
+ENTRY_NOPROFILE(mthid4)
 	ld %r4, 0(%r3)
 	sync
 	mtspr SPR_HID4, %r4 
@@ -225,8 +223,7 @@ _C_LABEL(mthid4):
 	blr
 
 	.text
-	.globl _C_LABEL(change_hid4)
-_C_LABEL(change_hid4):
+ENTRY_NOPROFILE(change_hid4)
 	mfspr %r6, SPR_HID4
 	rldicl %r5, %r6, 32, 0 
 	ori %r5, %r5, 0x100

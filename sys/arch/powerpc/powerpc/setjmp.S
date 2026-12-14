@@ -31,8 +31,7 @@
 #define JMP_sig	0x60
 
 
-.globl setjmp
-setjmp:
+ENTRY_NOPROFILE(setjmp)
 	streg %r31, JMP_r31(%r3)
 	/* r1, r14-r30 */
 	streg %r1,  JMP_r1 (%r3)
@@ -68,8 +67,7 @@ setjmp:
 
 
 .extern sigsetmask
-.globl longjmp
-longjmp:
+ENTRY_NOPROFILE(longjmp)
 	ldreg %r31, JMP_r31(%r3)
 	/* r1, r14-r30 */
 	ldreg %r1,  JMP_r1 (%r3)

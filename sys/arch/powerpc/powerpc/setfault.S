@@ -89,8 +89,7 @@
  * or the (currently used) C code optimized, so it doesn't use any non-volatile
  * registers.
  */
-	.globl	_C_LABEL(setfault)
-_C_LABEL(setfault):
+ENTRY_NOPROFILE(setfault)
 	mflr	%r11
 	mfcr	%r12
 	GET_CPUINFO(%r4)

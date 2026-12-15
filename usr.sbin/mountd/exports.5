@@ -29,7 +29,7 @@
 .\"
 .\"     @(#)exports.5	8.3 (Berkeley) 3/29/95
 .\"
-.Dd March 27, 2024
+.Dd December 15, 2026
 .Dt EXPORTS 5
 .Os
 .Sh NAME
@@ -220,6 +220,13 @@ write semantics is client-side anyway
 Synonym for
 .Fl ro
 for compatibility with older export file formats.
+.It Fl strictaccess
+Check the file's permissions for its owner on every read and write,
+as for other users.
+Without this option, the owner of a file may read and write it
+even when its mode or ACL denies the owner that access,
+so that a process which changes the permissions of a file after
+opening it can keep using it.
 .It Fl noresvport
 Allow NFS RPC calls for the filesystem to come from non-reserved
 ports.

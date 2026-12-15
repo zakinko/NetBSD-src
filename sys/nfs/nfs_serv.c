@@ -181,7 +181,7 @@ nfsrv3_access(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 	nfsm_srvmtofh(&nsfh);
 	nfsm_dissect(tl, u_int32_t *, NFSX_UNSIGNED);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam, &rdonly,
-	    (nfsd->nd_flag & ND_KERBAUTH), false);
+	    (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(NFSX_UNSIGNED);
 		nfsm_srvpostop_attr(1, (struct vattr *)0);
@@ -243,7 +243,7 @@ nfsrv_getattr(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 
 	nfsm_srvmtofh(&nsfh);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam, &rdonly,
-	    (nfsd->nd_flag & ND_KERBAUTH), false);
+	    (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(0);
 		return (0);
@@ -331,7 +331,7 @@ nfsrv_setattr(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 	 * Now that we have all the fields, lets do it.
 	 */
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam, &rdonly,
-	    (nfsd->nd_flag & ND_KERBAUTH), false);
+	    (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(2 * NFSX_UNSIGNED);
 		nfsm_srvwcc_data(preat_ret, &preat, postat_ret, &va);
@@ -575,7 +575,7 @@ nfsrv_readlink(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp 
 	uiop->uio_rw = UIO_READ;
 	UIO_SETUP_SYSSPACE(uiop);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		m_freem(mp3);
 		nfsm_reply(2 * NFSX_UNSIGNED);
@@ -631,7 +631,7 @@ nfsrv_read(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lwp
 	int32_t t1;
 	int i;
 	char *bpos;
-	int error = 0, rdonly, cache = 0, getret;
+	int error = 0, rdonly, cache = 0, getret, exflags, override;
 	int v3 = (nfsd->nd_flag & ND_NFSV3);
 	uint32_t reqlen, len, cnt, left;
 	int padlen;
@@ -656,7 +656,7 @@ nfsrv_read(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lwp
 	reqlen = fxdr_unsigned(uint32_t, *tl);
 	reqlen = MIN(reqlen, NFS_SRVMAXDATA(nfsd));
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, &exflags);
 	if (error) {
 		nfsm_reply(2 * NFSX_UNSIGNED);
 		nfsm_srvpostop_attr(1, (struct vattr *)0);
@@ -670,8 +670,10 @@ nfsrv_read(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lwp
 	}
 	if (!error) {
 	    nqsrv_getl(vp, ND_READ);
-	    if ((error = nfsrv_access(vp, VREAD, cred, rdonly, lwp, 1)) != 0)
-		error = nfsrv_access(vp, VEXEC, cred, rdonly, lwp, 1);
+	    override = (exflags & MNT_EXSTRICTACCESS) == 0;
+	    if ((error = nfsrv_access(vp, VREAD, cred, rdonly, lwp,
+		override)) != 0)
+		error = nfsrv_access(vp, VEXEC, cred, rdonly, lwp, override);
 	}
 	getret = VOP_GETATTR(vp, &va, cred);
 	if (!error)
@@ -858,7 +860,7 @@ nfsrv_write(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lw
 	u_int32_t *tl;
 	int32_t t1;
 	char *bpos;
-	int error = 0, rdonly, cache = 0, len, forat_ret = 1;
+	int error = 0, rdonly, cache = 0, len, forat_ret = 1, exflags;
 	int ioflags, aftat_ret = 1, retlen, zeroing, adjust;
 	int stable = NFSV3WRITE_FILESYNC;
 	int v3 = (nfsd->nd_flag & ND_NFSV3);
@@ -925,7 +927,7 @@ nfsrv_write(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lw
 		return (0);
 	}
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, &exflags);
 	if (error) {
 		nfsm_reply(2 * NFSX_UNSIGNED);
 		nfsm_srvwcc_data(forat_ret, &forat, aftat_ret, &va);
@@ -941,7 +943,8 @@ nfsrv_write(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lw
 	}
 	if (!error) {
 		nqsrv_getl(vp, ND_WRITE);
-		error = nfsrv_access(vp, VWRITE, cred, rdonly, lwp, 1);
+		error = nfsrv_access(vp, VWRITE, cred, rdonly, lwp,
+		    (exflags & MNT_EXSTRICTACCESS) == 0);
 	}
 	if (error) {
 		vput(vp);
@@ -1073,7 +1076,7 @@ nfsrv_writegather(struct nfsrv_descript **ndp, struct nfssvc_sock *slp, struct l
 	u_int32_t *tl;
 	int32_t t1;
 	char *bpos, *dpos;
-	int error = 0, rdonly, cache = 0, len = 0, forat_ret = 1;
+	int error = 0, rdonly, cache = 0, len = 0, forat_ret = 1, exflags;
 	int ioflags, aftat_ret = 1, adjust, v3, zeroing;
 	char *cp2;
 	struct mbuf *mb, *mreq, *mrep, *md;
@@ -1225,7 +1228,7 @@ loop1:
 		forat_ret = aftat_ret = 1;
 		error = nfsrv_fhtovp(&nfsd->nd_fh, 1, &vp, cred, slp,
 		    nfsd->nd_nam, &rdonly, (nfsd->nd_flag & ND_KERBAUTH),
-		    false);
+		    false, &exflags);
 		if (!error) {
 		    if (v3)
 			forat_ret = VOP_GETATTR(vp, &forat, cred);
@@ -1239,7 +1242,8 @@ loop1:
 		    vp = NULL;
 		if (!error) {
 		    nqsrv_getl(vp, ND_WRITE);
-		    error = nfsrv_access(vp, VWRITE, cred, rdonly, lwp, 1);
+		    error = nfsrv_access(vp, VWRITE, cred, rdonly, lwp,
+			(exflags & MNT_EXSTRICTACCESS) == 0);
 		}
 
 		if (nfsd->nd_stable == NFSV3WRITE_UNSTABLE)
@@ -2187,7 +2191,7 @@ nfsrv_link(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *lwp
 	nfsm_srvmtofh(&dnsfh);
 	nfsm_srvnamesiz(len);
 	error = nfsrv_fhtovp(&nsfh, false, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(NFSX_POSTOPATTR(v3) + NFSX_WCCDATA(v3));
 		nfsm_srvpostop_attr(getret, &at);
@@ -2718,7 +2722,7 @@ nfsrv_readdir(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *
 		siz = xfer;
 	fullsiz = siz;
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (!error && vp->v_type != VDIR) {
 		error = ENOTDIR;
 		vput(vp);
@@ -2981,7 +2985,7 @@ nfsrv_readdirplus(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct l
 		siz = xfer;
 	fullsiz = siz;
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (!error && vp->v_type != VDIR) {
 		error = ENOTDIR;
 		vput(vp);
@@ -3290,7 +3294,7 @@ nfsrv_commit(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *l
 	tl += 2;
 	cnt = fxdr_unsigned(uint32_t, *tl);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(2 * NFSX_UNSIGNED);
 		nfsm_srvwcc_data(for_ret, &bfor, aft_ret, &aft);
@@ -3345,7 +3349,7 @@ nfsrv_statfs(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *l
 
 	nfsm_srvmtofh(&nsfh);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(NFSX_UNSIGNED);
 		nfsm_srvpostop_attr(getret, &at);
@@ -3415,7 +3419,7 @@ nfsrv_fsinfo(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp *l
 
 	nfsm_srvmtofh(&nsfh);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(NFSX_UNSIGNED);
 		nfsm_srvpostop_attr(getret, &at);
@@ -3484,7 +3488,7 @@ nfsrv_pathconf(struct nfsrv_descript *nfsd, struct nfssvc_sock *slp, struct lwp 
 
 	nfsm_srvmtofh(&nsfh);
 	error = nfsrv_fhtovp(&nsfh, 1, &vp, cred, slp, nam,
-		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false);
+		 &rdonly, (nfsd->nd_flag & ND_KERBAUTH), false, NULL);
 	if (error) {
 		nfsm_reply(NFSX_UNSIGNED);
 		nfsm_srvpostop_attr(getret, &at);

@@ -1836,6 +1836,8 @@ do_opt(const char *line, size_t lineno, char **cpp, char **endcpp,
 			*exflagsp |= (MNT_EXNORESPORT | MNT_EXPUBLIC |
 			    MNT_EXRDONLY | MNT_EXPORTANON);
 			opt_flags |= (OP_MAPALL | OP_NORESPORT);
+		} else if (!strcmp(cpopt, "strictaccess")) {
+			*exflagsp |= MNT_EXSTRICTACCESS;
 		} else if (cpoptarg && !strcmp(cpopt, "index")) {
 			ep->ex_indexfile = strdup(cpoptarg);
 		} else {

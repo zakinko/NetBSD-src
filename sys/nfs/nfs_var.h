@@ -283,7 +283,7 @@ void nfsm_srvpostopattr(struct nfsrv_descript *, int, struct vattr *,
 	struct mbuf **, char **);
 void nfsm_srvfattr(struct nfsrv_descript *, struct vattr *, struct nfs_fattr *);
 int nfsrv_fhtovp(nfsrvfh_t *, int, struct vnode **, kauth_cred_t,
-	struct nfssvc_sock *, struct mbuf *, int *, int, int);
+	struct nfssvc_sock *, struct mbuf *, int *, int, int, int *);
 int nfs_ispublicfh(const nfsrvfh_t *);
 int netaddr_match(int, union nethostaddr *, struct mbuf *);
 time_t nfs_attrtimeo(struct nfsmount *, struct nfsnode *);

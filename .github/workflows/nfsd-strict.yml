@@ -1,0 +1,39 @@
+name: nfsd strictaccess (NetBSD)
+on:
+  push:
+    branches: [nfsd-strict-access]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  netbsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci/nfsd-strict
+      - name: change under test
+        run: |
+          git fetch -q --depth=20 origin trunk ${{ github.sha }}
+          git diff $(git merge-base FETCH_HEAD ${{ github.sha }}) ${{ github.sha }} -- sys usr.sbin > ci/nfsd-strict/change.diff
+          wc -l ci/nfsd-strict/change.diff
+      - uses: vmactions/netbsd-vm@v1
+        with:
+          release: "11.1"
+          usesh: true
+          cpu: 4
+          mem: 8192
+          copyback: false
+          run: |
+            set -e
+            cd ci/nfsd-strict
+            sh setup.sh
+            sh probe.sh before
+            sh build.sh change.diff
+            shutdown -r now
+      - name: after reboot
+        run: |
+          sleep 30
+          i=0; until ssh -o ConnectTimeout=5 netbsd true; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 5; done
+          ssh netbsd sh -c "'uname -v; cd $GITHUB_WORKSPACE/ci/nfsd-strict && sh probe.sh off && sh probe.sh on -strictaccess'"

@@ -175,7 +175,7 @@ nfs_namei(struct nameidata *ndp, nfsrvfh_t *nsfh, uint32_t len, struct nfssvc_so
 	 * Extract and set starting directory.
 	 */
 	error = nfsrv_fhtovp(nsfh, false, &dp, ndp->ni_cnd.cn_cred, slp,
-	    nam, &rdonly, kerbflag, pubflag);
+	    nam, &rdonly, kerbflag, pubflag, NULL);
 	if (error)
 		goto out;
 	if (dp->v_type != VDIR) {
@@ -290,11 +290,12 @@ out:
  *	- get vp and export rights by calling VFS_FHTOVP()
  *	- if cred->cr_uid == 0 or MNT_EXPORTANON set it to credanon
  *	- if not lockflag unlock it with VOP_UNLOCK()
+ *	- if exflagsp is not NULL, return the export flags there
  */
 int
 nfsrv_fhtovp(nfsrvfh_t *nsfh, int lockflag, struct vnode **vpp,
     kauth_cred_t cred, struct nfssvc_sock *slp, struct mbuf *nam, int *rdonlyp,
-    int kerbflag, int pubflag)
+    int kerbflag, int pubflag, int *exflagsp)
 {
 	struct mount *mp;
 	kauth_cred_t credanon;
@@ -361,6 +362,8 @@ nfsrv_fhtovp(nfsrvfh_t *nsfh, int lockflag, struct vnode **vpp,
 		*rdonlyp = 1;
 	else
 		*rdonlyp = 0;
+	if (exflagsp != NULL)
+		*exflagsp = exflags;
 	if (!lockflag)
 		VOP_UNLOCK(*vpp);
 	return (0);

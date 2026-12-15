@@ -143,6 +143,7 @@ typedef struct fhandle	fhandle_t;
 #define	MNT_EXKERB	0x00000800	/* exported with Kerberos uid mapping */
 #define	MNT_EXNORESPORT	0x08000000	/* don't enforce reserved ports (NFS) */
 #define	MNT_EXPUBLIC	0x10000000	/* public export (WebNFS) */
+#define	MNT_EXSTRICTACCESS 0x00008000	/* no owner override; shared with NOCOREDUMP */
 
 #define	__MNT_EXPORTED_FLAGS \
 	{ MNT_EXRDONLY,		1,	"exported read-only" }, \

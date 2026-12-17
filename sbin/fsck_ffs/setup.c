@@ -56,9 +56,12 @@ __RCSID("$NetBSD: setup.c,v 1.112 2025/12/18 08:21:44 nia Exp $");
 #include <err.h>
 #include <errno.h>
 #include <endian.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "fsck.h"
 #include "extern.h"
@@ -75,6 +78,7 @@ static int readsb(int);
 static int readappleufs(void);
 #endif
 static int check_snapinum(void);
+static void suj_newmtime(void);
 
 /* readsb() found the superblock check-hash wrong; the fix must be written. */
 static int sbckbad;
@@ -280,13 +284,16 @@ setup(const char *dev, const char *origdev)
 	/*
 	 * Check and potentially fix certain fields in the super block.
 	 */
-	if (sblock->fs_flags & ~(FS_KNOWN_FLAGS)) {
+	if (FS_UNKNOWN_FLAGS(sblock->fs_flags)) {
 		pfatal("UNKNOWN FLAGS=0x%08x IN SUPERBLOCK", sblock->fs_flags);
 		if (reply("CLEAR") == 1) {
 			sblock->fs_flags &= FS_KNOWN_FLAGS;
 			sbdirty();
 		}
 	}
+	if (fswritefd != -1 &&
+	    (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED)))
+		suj_newmtime();
 	if (sblock->fs_optim != FS_OPTTIME && sblock->fs_optim != FS_OPTSPACE) {
 		pfatal("UNDEFINED OPTIMIZATION IN SUPERBLOCK");
 		if (reply("SET TO DEFAULT") == 1) {
@@ -797,6 +804,82 @@ cvt_magic(struct fs *fs)
 static off_t sblock_try[] = SBLOCKSEARCH;
 
 /*
+ * FreeBSD's fsck trusts the journal of a filesystem with FS_SUJ, and
+ * skips the full check, while fs_mtime equals the di_modrev of the
+ * journal inode.  It must not once we have repaired something, so change
+ * fs_mtime in the standard superblock before anything else is written.
+ *
+ * Change nothing else there: sblock may already differ from the disk
+ * (-B, -c), and the repairs are written by ckfini() only if they are
+ * made.  With -b the standard superblock is read for itself, since the
+ * alternate need not carry FS_SUJ; its location is only trusted if it is
+ * one of the usual ones.  The write does not count as a modification.
+ *
+ * If the filesystem is not clean, also set FS_NEEDSFSCK, so that FreeBSD
+ * checks it in full should we stop before marking it clean: without the
+ * journal its fsck -p would otherwise leave it to a background check,
+ * which its kernel then refuses.
+ */
+static void
+suj_newmtime(void)
+{
+	struct fs *fs;
+	daddr_t blk;
+	int64_t mtime;
+	time_t now;
+	int i, saved, unclean;
+
+	if (bflag == 0)
+		blk = sblk.b_bno;
+	else {
+		for (i = 0; sblock_try[i] != -1; i++)
+			if (sblock_try[i] != 0 &&
+			    sblock_try[i] == sblock->fs_sblockloc)
+				break;
+		if (sblock_try[i] == -1)
+			return;
+		blk = sblock->fs_sblockloc / dev_bsize;
+	}
+	if (sblock->fs_sbsize < (int32_t)sizeof(struct fs) ||
+	    sblock->fs_sbsize > SBLOCKSIZE)
+		return;
+	fs = aligned_alloc(DEV_BSIZE, SBLOCKSIZE);
+	if (fs == NULL)
+		errexit("cannot allocate space for superblock");
+	if (pread(fsreadfd, fs, (size_t)sblock->fs_sbsize,
+	    (off_t)blk * dev_bsize) != sblock->fs_sbsize ||
+	    (int32_t)iswap32(fs->fs_magic) != sblock->fs_magic ||
+	    (iswap32(fs->fs_flags) & FS_SUJ) == 0) {
+		free(fs);
+		return;
+	}
+	now = time(NULL);
+	mtime = iswap64(fs->fs_mtime);
+	if (mtime < now)
+		mtime = now;
+	else if (mtime < INT64_MAX)
+		mtime++;
+	unclean = (fs->fs_clean & FS_ISCLEAN) == 0;
+	fs->fs_mtime = iswap64(mtime);
+	if (unclean)
+		fs->fs_flags |= iswap32(FS_NEEDSFSCK);
+	saved = fsmodified;
+	bwrite(fswritefd, (char *)fs, blk, sblock->fs_sbsize);
+	fsmodified = saved;
+	free(fs);
+
+	sblock->fs_mtime = mtime;
+	if (unclean)
+		sblock->fs_flags |= FS_NEEDSFSCK;
+	/* A copy taken by an earlier sbdirty() would put the old ones back. */
+	if (sblk.b_dirty) {
+		sblk.b_un.b_fs->fs_mtime = iswap64(mtime);
+		if (unclean)
+			sblk.b_un.b_fs->fs_flags |= iswap32(FS_NEEDSFSCK);
+	}
+}
+
+/*
  * Read in the super block and its summary info.
  */
 static int
@@ -1096,6 +1179,8 @@ cmpsblks44(const struct fs *sb, struct fs *asb)
 	asb->fs_avgfilesize = sb->fs_avgfilesize;
 	asb->fs_avgfpdir = sb->fs_avgfpdir;
 	asb->fs_save_cgsize = sb->fs_save_cgsize;
+	asb->fs_mtime = sb->fs_mtime;
+	asb->fs_sujfree = sb->fs_sujfree;
 	memmove(asb->fs_sparecon32,
 		sb->fs_sparecon32, sizeof sb->fs_sparecon32);
 	asb->fs_ckhash = sb->fs_ckhash;

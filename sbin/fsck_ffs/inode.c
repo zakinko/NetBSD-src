@@ -817,6 +817,8 @@ allocino(ino_t request, int type)
 		}
 		dp2->di_mode = iswap16(type);
 		dp2->di_flags = 0;
+		/* FreeBSD's depth of the directory once here, as in the kernel */
+		dp2->di_dirdepth = 0;
 		(void)time(&t);
 		dp2->di_atime = iswap64(t);
 		dp2->di_mtime = dp2->di_ctime = dp2->di_atime;

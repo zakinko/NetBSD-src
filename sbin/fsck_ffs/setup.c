@@ -56,9 +56,12 @@ __RCSID("$NetBSD: setup.c,v 1.112 2025/12/18 08:21:44 nia Exp $");
 #include <err.h>
 #include <errno.h>
 #include <endian.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "fsck.h"
 #include "extern.h"
@@ -75,6 +78,7 @@ static int readsb(int);
 static int readappleufs(void);
 #endif
 static int check_snapinum(void);
+static void suj_newmtime(void);
 
 /* readsb() found the superblock check-hash wrong; the fix must be written. */
 static int sbckbad;
@@ -102,7 +106,7 @@ setup(const char *dev, const char *origdev)
 	int doskipclean;
 	u_int64_t maxfilesize;
 	struct csum *ccsp;
-	int fd;
+	int fd, sujdone = 0;
 
 	havesb = 0;
 	fswritefd = -1;
@@ -208,6 +212,11 @@ setup(const char *dev, const char *origdev)
 			if (!quiet)
 				pwarn("** File system is journaled; "
 				    "replaying journal\n");
+			/* Replaying writes; see suj_newmtime(). */
+			if (fswritefd != -1) {
+				suj_newmtime();
+				sujdone = 1;
+			}
 			replay_wapbl();
 			doskipclean = 0;
 			sblock->fs_flags &= ~FS_DOWAPBL;
@@ -227,7 +236,8 @@ setup(const char *dev, const char *origdev)
 	if (doswap)
 		doskipclean = 0;
 
-	if (sblock->fs_clean & FS_ISCLEAN) {
+	if ((sblock->fs_clean & FS_ISCLEAN) &&
+	    (sblock->fs_flags & FS_NEEDSFSCK) == 0) {
 		if (doskipclean) {
 			if (!quiet)
 				pwarn("%sile system is clean; not checking\n",
@@ -282,13 +292,16 @@ setup(const char *dev, const char *origdev)
 	/*
 	 * Check and potentially fix certain fields in the super block.
 	 */
-	if (sblock->fs_flags & ~(FS_KNOWN_FLAGS)) {
+	if (FS_UNKNOWN_FLAGS(sblock->fs_flags)) {
 		pfatal("UNKNOWN FLAGS=0x%08x IN SUPERBLOCK", sblock->fs_flags);
 		if (reply("CLEAR") == 1) {
 			sblock->fs_flags &= FS_KNOWN_FLAGS;
 			sbdirty();
 		}
 	}
+	if (fswritefd != -1 && !sujdone &&
+	    (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED)))
+		suj_newmtime();
 	if (sblock->fs_optim != FS_OPTTIME && sblock->fs_optim != FS_OPTSPACE) {
 		pfatal("UNDEFINED OPTIMIZATION IN SUPERBLOCK");
 		if (reply("SET TO DEFAULT") == 1) {
@@ -797,6 +810,104 @@ cvt_magic(struct fs *fs)
 static off_t sblock_try[] = SBLOCKSEARCH;
 
 /*
+ * FreeBSD's fsck trusts the journal of a filesystem with FS_SUJ, and
+ * skips the full check, while fs_mtime equals the di_modrev of the
+ * journal inode.  It must not once we have repaired something, so change
+ * fs_mtime in the standard superblock before anything else is written.
+ *
+ * Change nothing else there: sblock may already differ from the disk
+ * (-c), and the repairs are written by ckfini() only if they are
+ * made.  With -b the standard superblock is read for itself, since the
+ * alternate need not carry FS_SUJ; its location is only trusted if it is
+ * one of the usual ones, and its own size and check-hash are used.  With
+ * -B the whole superblock is rewritten in the other byte order, which
+ * FreeBSD does not read.  The write does not count as a modification.
+ *
+ * If the filesystem is not clean, also set FS_NEEDSFSCK, so that FreeBSD
+ * checks it in full should we stop before marking it clean: without the
+ * journal its fsck -p would otherwise leave it to a background check,
+ * which its kernel then refuses.
+ */
+static void
+suj_newmtime(void)
+{
+	struct fs *fs;
+	daddr_t blk;
+	int64_t mtime;
+	time_t now;
+	int i, saved, unclean, ckgood;
+	size_t size;
+
+	if (doswap)
+		return;
+	if (bflag == 0)
+		blk = sblk.b_bno;
+	else {
+		for (i = 0; sblock_try[i] != -1; i++)
+			if (sblock_try[i] != 0 &&
+			    sblock_try[i] == sblock->fs_sblockloc)
+				break;
+		if (sblock_try[i] == -1)
+			return;
+		blk = sblock->fs_sblockloc / dev_bsize;
+	}
+	if (sblock->fs_sbsize < (int32_t)sizeof(struct fs) ||
+	    sblock->fs_sbsize > SBLOCKSIZE)
+		return;
+	size = roundup((size_t)sblock->fs_sbsize, dev_bsize);
+	if (size > SBLOCKSIZE)		/* dev_bsize comes from the disk */
+		return;
+	fs = aligned_alloc(DEV_BSIZE, SBLOCKSIZE);
+	if (fs == NULL)
+		errexit("cannot allocate space for superblock");
+	/* Not knowing is not "no FS_SUJ": stop before writing anything. */
+	if (pread(fsreadfd, fs, size, (off_t)blk * dev_bsize) != (ssize_t)size)
+		errexit("cannot read the superblock at %jd", (intmax_t)blk);
+	if ((int32_t)iswap32(fs->fs_magic) != sblock->fs_magic ||
+	    (iswap32(fs->fs_flags) & FS_SUJ) == 0 ||
+	    (int32_t)iswap32(fs->fs_sbsize) != sblock->fs_sbsize) {
+		free(fs);
+		return;
+	}
+	/*
+	 * A check-hash that is wrong as read stays wrong: correcting it
+	 * is for readsb() to ask about.
+	 */
+	ckgood = (iswap32(fs->fs_flags) & FS_METACKHASH) != 0 &&
+	    (iswap32(fs->fs_metackhash) & CK_SUPERBLOCK) != 0 &&
+	    iswap32(fs->fs_ckhash) ==
+	    ffs_sb_ckhash(fs, (size_t)sblock->fs_sbsize);
+	now = time(NULL);
+	mtime = iswap64(fs->fs_mtime);
+	if (mtime < now)
+		mtime = now;
+	else if (mtime < INT64_MAX)
+		mtime++;
+	unclean = (fs->fs_clean & FS_ISCLEAN) == 0;
+	fs->fs_mtime = iswap64(mtime);
+	if (unclean)
+		fs->fs_flags |= iswap32(FS_NEEDSFSCK);
+	if (ckgood)
+		fs->fs_ckhash = iswap32(ffs_sb_ckhash(fs,
+		    (size_t)sblock->fs_sbsize));
+	saved = fsmodified;
+	bwrite(fswritefd, (char *)fs, blk, (long)size);
+	fsmodified = saved;
+	free(fs);
+
+	sblock->fs_mtime = mtime;
+	if (unclean)
+		sblock->fs_flags |= FS_NEEDSFSCK;
+	/* A copy taken by an earlier sbdirty() would put the old ones back. */
+	if (sblk.b_dirty) {
+		sblk.b_un.b_fs->fs_mtime = iswap64(mtime);
+		if (unclean)
+			sblk.b_un.b_fs->fs_flags |= iswap32(FS_NEEDSFSCK);
+		sb_setckhash(sblk.b_un.b_fs);
+	}
+}
+
+/*
  * Read in the super block and its summary info.
  */
 static int
@@ -1101,6 +1212,8 @@ cmpsblks44(const struct fs *sb, struct fs *asb)
 	asb->fs_avgfilesize = sb->fs_avgfilesize;
 	asb->fs_avgfpdir = sb->fs_avgfpdir;
 	asb->fs_save_cgsize = sb->fs_save_cgsize;
+	asb->fs_mtime = sb->fs_mtime;
+	asb->fs_sujfree = sb->fs_sujfree;
 	memmove(asb->fs_sparecon32,
 		sb->fs_sparecon32, sizeof sb->fs_sparecon32);
 	asb->fs_ckhash = sb->fs_ckhash;

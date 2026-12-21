@@ -65,6 +65,8 @@ void		infohandler(int sig);
 void		inocleanup(void);
 void		inodirty(void);
 struct inostat *inoinfo(ino_t);
+void		jsave_remove(void);
+int		lftempname(char *, ino_t);
 int		linkup(ino_t, ino_t, char *);
 int		makeentry(ino_t, ino_t, const char *);
 void		pass1(void);

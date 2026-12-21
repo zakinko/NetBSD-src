@@ -684,6 +684,13 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return error;
 			}
 		}
+		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
+			/* If this fails, the next mount or fsck_ffs does it. */
+			error = ffs_wapbl_jsave_restore(mp);
+			if (error)
+				printf("%s: cannot remove the log: error %d\n",
+				    fs->fs_fsmnt, error);
+		}
 #endif /* WAPBL */
 
 		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
@@ -978,6 +985,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	newfs->fs_active = fs->fs_active;
 	memcpy(fs, newfs, (u_int)fs_sbsize);
 	kmem_free(newfs, fs_sbsize);
+	(void)ffs_jsave_read(fs);
 
 	/*
 	 * Recheck for Apple UFS filesystem.
@@ -1436,6 +1444,10 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 			goto out;
 		}
 	}
+
+	if (ffs_jsave_read(fs) == FFS_JSAVE_STALE)
+		uprintf("%s: FreeBSD has written since the log, "
+		    "not replaying it\n", mp->mnt_stat.f_mntonname);
 
 #ifdef WAPBL
 	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL)) {
@@ -2016,6 +2028,10 @@ ffs_unmount(struct mount *mp, int mntflags)
 	if (error) {
 		return error;
 	}
+	/* If this fails, the next mount or fsck_ffs does it. */
+	if (fs->fs_ronly == 0 && (error = ffs_wapbl_jsave_restore(mp)) != 0)
+		printf("%s: cannot remove the log: error %d\n",
+		    fs->fs_fsmnt, error);
 #endif /* WAPBL */
 
 	ffs_cg_ckhash_stop(mp, ump);
@@ -2675,6 +2691,7 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 		bfs->fs_clean = 0;
 		bfs->fs_flags |= FS_NEEDSFSCK;
 	}
+	ffs_jsave_write(bfs);
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);
 	if (mp->um_flags & UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);

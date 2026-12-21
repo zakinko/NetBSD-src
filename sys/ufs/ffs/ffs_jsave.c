@@ -1,0 +1,186 @@
+/*	$NetBSD$	*/
+
+/*-
+ * Copyright (c) 2026 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Showta Ishizaki.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * The journal of a file system that FreeBSD made.
+ *
+ * Our fs_journal_version .. fs_journallocs[3] are FreeBSD's fs_unrefs,
+ * fs_providersize, fs_metaspace, fs_save_maxfilesize and fs_sparecon64[0],
+ * and our FS_DOWAPBL is its FS_NFS4ACLS.  FreeBSD places data blocks
+ * by fs_metaspace and grows the file system by fs_providersize, so they
+ * must not be left as our journal locators.
+ *
+ * In core, such a superblock always has our view: FreeBSD's bytes and
+ * bit are in fs_jsave and fs_jsave_flags, and fs_jsave_magic says so.
+ * On disk it has FreeBSD's view whenever there is no journal, which
+ * is after every unmount, and ours while there is one.  While it has
+ * ours, fs_clean is 0 on disk and ours is in fs_jsave_clean, so that
+ * FreeBSD, if started before us after a crash, checks all of it rather
+ * than taking the file system as clean, and fs_jsave_time is the
+ * fs_time we wrote, so that we notice when FreeBSD has written since,
+ * and do not replay a journal that is older than what is on disk.
+ *
+ * NetBSD itself never sets the flags we take as FreeBSD's.
+ */
+
+#if HAVE_NBTOOL_CONFIG_H
+#include "nbtool_config.h"
+#endif
+
+#include <sys/cdefs.h>
+__KERNEL_RCSID(0, "$NetBSD$");
+
+#include <sys/param.h>
+#if defined(_KERNEL)
+#include <sys/systm.h>
+#else
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#endif
+
+#include <ufs/ufs/dinode.h>
+#include <ufs/ffs/fs.h>
+#include <ufs/ffs/ffs_extern.h>
+
+/*
+ * Whether a superblock as read from disk is one FreeBSD made.  Soft
+ * updates, journaled or not, and check-hashes are FreeBSD's alone.
+ */
+static bool
+ffs_jsave_fbsd(const struct fs *fs)
+{
+
+	return (fs->fs_flags & (FS_DOSOFTDEP | FS_SUJ)) != 0 ||
+	    ffs_ckhash_present(fs);
+}
+
+/*
+ * In the old UFS1 superblock layout these places are the rotational
+ * tables, and there is no journal.
+ */
+static bool
+ffs_jsave_oldlayout(const struct fs *fs)
+{
+
+	return fs->fs_magic == FS_UFS1_MAGIC &&
+	    (fs->fs_old_flags & FS_FLAGS_UPDATED) == 0;
+}
+
+/*
+ * Whether our journal fields are in use: a journal, or only a request
+ * for one from tunefs -l.
+ */
+int
+ffs_jsave_journal(const struct fs *fs)
+{
+	const uint8_t *p = (const uint8_t *)&fs->fs_journal_version;
+	size_t i;
+
+	if (fs->fs_flags & FS_DOWAPBL)
+		return true;
+	for (i = 0; i < sizeof(fs->fs_jsave); i++)
+		if (p[i] != 0)
+			return true;
+	return false;
+}
+
+/* Whether there is a journal, as opposed to a request for one. */
+int
+ffs_jsave_haslog(const struct fs *fs)
+{
+
+	return (fs->fs_flags & FS_DOWAPBL) != 0 || fs->fs_journal_version != 0;
+}
+
+/*
+ * Give a superblock just read from disk, in host byte order, our view.
+ */
+int
+ffs_jsave_read(struct fs *fs)
+{
+
+	if (ffs_jsave_oldlayout(fs))
+		return FFS_JSAVE_NONE;
+	if (fs->fs_jsave_magic == FS_JSAVE_MAGIC) {
+		if (fs->fs_jsave_time != fs->fs_time) {
+			/*
+			 * FreeBSD has written since our journal, which it
+			 * does not know: what the journal holds is older
+			 * than what is on disk.  Forget it, and leave
+			 * fs_clean as FreeBSD left it.
+			 */
+			memset(&fs->fs_journal_version, 0,
+			    sizeof(fs->fs_jsave));
+			fs->fs_flags &= ~FS_DOWAPBL;
+			return FFS_JSAVE_STALE;
+		}
+		fs->fs_clean = fs->fs_jsave_clean;
+		return FFS_JSAVE_JOURNAL;
+	}
+	if (!ffs_jsave_fbsd(fs))
+		return FFS_JSAVE_NONE;
+	memcpy(fs->fs_jsave, &fs->fs_journal_version, sizeof(fs->fs_jsave));
+	memset(&fs->fs_journal_version, 0, sizeof(fs->fs_jsave));
+	fs->fs_jsave_flags = fs->fs_flags & FS_DOWAPBL;
+	fs->fs_flags &= ~FS_DOWAPBL;
+	fs->fs_jsave_magic = FS_JSAVE_MAGIC;
+	return FFS_JSAVE_FBSD;
+}
+
+/*
+ * Give a copy of the superblock about to be written, in host byte order,
+ * the view that belongs on disk.
+ */
+void
+ffs_jsave_write(struct fs *fs)
+{
+
+	if (fs->fs_jsave_magic != FS_JSAVE_MAGIC || ffs_jsave_oldlayout(fs))
+		return;
+	if (ffs_jsave_journal(fs)) {
+		fs->fs_jsave_time = fs->fs_time;
+		fs->fs_jsave_clean = fs->fs_clean;
+		fs->fs_clean = 0;
+		return;
+	}
+	memcpy(&fs->fs_journal_version, fs->fs_jsave, sizeof(fs->fs_jsave));
+	fs->fs_flags = (fs->fs_flags & ~FS_DOWAPBL) |
+	    (fs->fs_jsave_flags & FS_DOWAPBL);
+	/* FreeBSD takes any fs_clean but 0, our FS_WASCLEAN too, as clean. */
+	if ((fs->fs_clean & FS_ISCLEAN) == 0)
+		fs->fs_clean = 0;
+	fs->fs_jsave_magic = 0;
+	fs->fs_jsave_flags = 0;
+	fs->fs_jsave_time = 0;
+	fs->fs_jsave_clean = 0;
+	memset(fs->fs_jsave, 0, sizeof(fs->fs_jsave));
+}

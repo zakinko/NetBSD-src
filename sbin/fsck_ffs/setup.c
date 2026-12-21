@@ -482,11 +482,8 @@ setup(const char *dev, const char *origdev)
 		dirty(&asblk);
 	}
 	if (asblk.b_dirty && !bflag) {
-		memmove(sblk.b_un.b_fs, sblock, SBLOCKSIZE);
-		sb_oldfscompat_write(sblk.b_un.b_fs, sblocksave);
-		ffs_jsave_write(sblk.b_un.b_fs);
-		if (needswap)
-			ffs_sb_swap(sblk.b_un.b_fs, sblk.b_un.b_fs);
+		/* sbdirty() also gives the copy its check-hash. */
+		sbdirty();
 		memmove(asblk.b_un.b_fs, sblk.b_un.b_fs, (size_t)sblock->fs_sbsize);
 		flush(fswritefd, &asblk);
 	}
@@ -929,6 +926,7 @@ suj_newmtime(void)
 	fs->fs_mtime = iswap64(mtime);
 	if (unclean)
 		fs->fs_flags |= iswap32(FS_NEEDSFSCK);
+	sb_setckhash(fs);
 	saved = fsmodified;
 	bwrite(fswritefd, (char *)fs, blk, sblock->fs_sbsize);
 	fsmodified = saved;

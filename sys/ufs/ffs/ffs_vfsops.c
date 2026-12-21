@@ -684,6 +684,13 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return error;
 			}
 		}
+		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
+			/* If this fails, the next mount or fsck_ffs does it. */
+			error = ffs_wapbl_jsave_restore(mp);
+			if (error)
+				printf("%s: cannot remove the log: error %d\n",
+				    fs->fs_fsmnt, error);
+		}
 #endif /* WAPBL */
 
 		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
@@ -846,8 +853,12 @@ ffs_suj_check(struct mount *mp, struct fs *fs, int ronly)
 	if (ronly)
 		return 0;
 
-	/* Only FreeBSD can tell what its journal has to say. */
-	if (((fs->fs_clean & FS_ISCLEAN) == 0 ||
+	/*
+	 * Only FreeBSD can tell what its journal has to say, but ours
+	 * has the last word over a file system that has it.
+	 */
+	if (!(fs->fs_jsave_magic == FS_JSAVE_MAGIC && ffs_jsave_haslog(fs)) &&
+	    ((fs->fs_clean & FS_ISCLEAN) == 0 ||
 	    (fs->fs_flags & FS_NEEDSFSCK) != 0) &&
 	    (mp->mnt_flag & MNT_FORCE) == 0) {
 		uprintf("%s: journaled soft updates and not clean, "
@@ -978,6 +989,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	newfs->fs_active = fs->fs_active;
 	memcpy(fs, newfs, (u_int)fs_sbsize);
 	kmem_free(newfs, fs_sbsize);
+	(void)ffs_jsave_read(fs);
 
 	/*
 	 * Recheck for Apple UFS filesystem.
@@ -1436,6 +1448,10 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 			goto out;
 		}
 	}
+
+	if (ffs_jsave_read(fs) == FFS_JSAVE_STALE)
+		uprintf("%s: FreeBSD has written since the log, "
+		    "not replaying it\n", mp->mnt_stat.f_mntonname);
 
 #ifdef WAPBL
 	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL)) {
@@ -2016,6 +2032,10 @@ ffs_unmount(struct mount *mp, int mntflags)
 	if (error) {
 		return error;
 	}
+	/* If this fails, the next mount or fsck_ffs does it. */
+	if (fs->fs_ronly == 0 && (error = ffs_wapbl_jsave_restore(mp)) != 0)
+		printf("%s: cannot remove the log: error %d\n",
+		    fs->fs_fsmnt, error);
 #endif /* WAPBL */
 
 	ffs_cg_ckhash_stop(mp, ump);
@@ -2671,6 +2691,7 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	 * FS_DOSOFTDEP instead would leave it cleared, since fsck does not
 	 * set it again.
 	 */
+	ffs_jsave_write(bfs);	/* first, to keep our fs_clean */
 	if ((bfs->fs_flags & FS_SUJ) && (bfs->fs_clean & FS_ISCLEAN) == 0) {
 		bfs->fs_clean = 0;
 		bfs->fs_flags |= FS_NEEDSFSCK;

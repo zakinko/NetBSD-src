@@ -402,6 +402,7 @@ checkfilesys(const char *filesys, const char *origfs, int child)
 	case -1:
 		return FSCK_EXIT_OK;
 	}
+	jsave_remove();
 	/*
 	 * Cleared if any questions answered no. Used to decide if
 	 * the superblock should be marked clean.

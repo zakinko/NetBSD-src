@@ -170,6 +170,7 @@ void	ffs_wapbl_verify_inodes(struct mount *, const char *);
 void	ffs_wapbl_replay_finish(struct mount *);
 int	ffs_wapbl_start(struct mount *);
 int	ffs_wapbl_stop(struct mount *, int);
+int	ffs_wapbl_jsave_restore(struct mount *);
 int	ffs_wapbl_replay_start(struct mount *, struct fs *, struct vnode *);
 void	ffs_wapbl_blkalloc(struct fs *, struct vnode *, daddr_t, int);
 
@@ -210,6 +211,17 @@ void	ffs_cg_setckhash(const struct fs *, struct cg *);
 int	ffs_cg_ckhash_ok(const struct fs *, const struct cg *);
 void	ffs_dinode_setckhash(const struct fs *, struct ufs2_dinode *);
 int	ffs_dinode_ckhash_ok(const struct fs *, const struct ufs2_dinode *);
+
+/* ffs_jsave.c */
+#define	FFS_JSAVE_NONE		0	/* not FreeBSD's */
+#define	FFS_JSAVE_FBSD		1	/* FreeBSD's, without our journal */
+#define	FFS_JSAVE_JOURNAL	2	/* FreeBSD's, with our journal */
+#define	FFS_JSAVE_STALE		3	/* our journal was dropped, see there */
+#define	FFS_JSAVE_OLDLOG	4	/* with an older kernel's log */
+int	ffs_jsave_read(struct fs *);
+void	ffs_jsave_write(struct fs *);
+int	ffs_jsave_journal(const struct fs *);
+int	ffs_jsave_haslog(const struct fs *);
 
 /* ffs_subr.c */
 #if defined(_KERNEL)

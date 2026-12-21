@@ -163,6 +163,7 @@ extern struct fs *sblocksave;
 	do { \
 		memmove(sblk.b_un.b_fs, sblock, SBLOCKSIZE); \
 		sb_oldfscompat_write(sblk.b_un.b_fs, sblocksave); \
+		ffs_jsave_write(sblk.b_un.b_fs); \
 		if (sblock->fs_metackhash != 0) \
 			sblk.b_un.b_fs->fs_flags |= FS_METACKHASH; \
 		if (needswap) \

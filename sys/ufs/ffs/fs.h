@@ -340,7 +340,15 @@ struct fs {
 	uint8_t  fs_quota_flags;	/* see quota2.h */
 	uint8_t  fs_quota_reserved[3];	
 	uint64_t fs_quotafile[2];	/* pointer to quota inodes */
-	int64_t	 fs_sparecon64[9];	/* reserved for future use */
+	uint32_t fs_jsave_magic;	/* FS_JSAVE_MAGIC if fs_jsave is in use */
+	uint32_t fs_jsave_flags;	/* FreeBSD's FS_DOWAPBL, FS_DOSOFTDEP */
+	int64_t	 fs_jsave_time;		/* fs_time when we wrote the journal */
+	uint8_t	 fs_jsave_clean;	/* our fs_clean, 0 on disk meanwhile */
+	uint8_t	 fs_jsave_view;		/* FS_JSAVE_* below */
+	uint8_t	 fs_jsave_tag[5];	/* of each field as we wrote it */
+	uint8_t	 fs_jsave_spare[1];
+	uint8_t	 fs_jsave[40];		/* FreeBSD's fields under fs_journal_* */
+	int64_t	 fs_sparecon64[1];	/* reserved for future use */
 	int64_t	 fs_sblockloc;		/* byte offset of standard superblock */
 	struct	csum_total fs_cstotal;	/* cylinder summary information */
 	int64_t  fs_time;		/* last time written */
@@ -456,6 +464,19 @@ struct fs {
  * disk, so that FreeBSD checks all of it, and in the foreground, after a
  * crash.
  */
+
+/*
+ * FreeBSD keeps fs_unrefs, fs_providersize, fs_metaspace,
+ * fs_save_maxfilesize and fs_sparecon64[0] where we keep fs_journal_*,
+ * and FS_NFS4ACLS where we keep FS_DOWAPBL.  While a file system that
+ * FreeBSD made has our journal, its fields are kept in fs_jsave, at
+ * FreeBSD's fs_sparecon64[4..11], and they are put back when the journal
+ * is gone (see ffs_jsave.c).
+ */
+#define	FS_JSAVE_MAGIC	0x4a534156	/* "JSAV" */
+#define	FS_JSAVE_FBSDVIEW 0x01		/* FreeBSD's fields, not clean */
+#define	FS_JSAVE_WAPBLBIT 0x02		/* we wrote FS_DOWAPBL */
+#define	FS_JSAVE_REQUEST 0x04		/* fs_jsave holds tunefs -l */
 
 /* File system flags that are ok for NetBSD if set in fs_flags */
 #define	FS_KNOWN_FLAGS	(FS_DOSOFTDEP | FS_SUJ | FS_DOWAPBL | FS_DOQUOTA2 | \

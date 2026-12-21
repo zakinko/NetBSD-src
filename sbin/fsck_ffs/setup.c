@@ -49,6 +49,7 @@ __RCSID("$NetBSD: setup.c,v 1.112 2025/12/18 08:21:44 nia Exp $");
 #include <ufs/ufs/dir.h>
 #include <ufs/ufs/ufs_bswap.h>
 #include <ufs/ufs/quota2.h>
+#include <ufs/ufs/ufs_wapbl.h>
 #include <ufs/ffs/fs.h>
 #include <ufs/ffs/ffs_extern.h>
 
@@ -79,9 +80,13 @@ static int readappleufs(void);
 #endif
 static int check_snapinum(void);
 static void suj_newmtime(void);
+static void jsave_stale_remove(void);
+static int jsave_unlink(struct inodesc *);
 
 /* readsb() found the superblock check-hash wrong; the fix must be written. */
 static int sbckbad;
+static int jsave;		/* see ffs_jsave.c */
+static uint64_t jsave_logino;	/* its in-filesystem log, if any */
 
 int16_t sblkpostbl[256];
 
@@ -188,10 +193,36 @@ setup(const char *dev, const char *origdev)
 		pwarn("USING ALTERNATE SUPERBLOCK AT %d\n", bflag);
 	}
 
-	if (sbckbad)
+	/*
+	 * The kernel mounts a root whose superblock check-hash is bad so
+	 * that we can correct it, and has its journal replayed in memory.
+	 * Replaying it again here, under the mounted root, is not for us
+	 * to do: correct the check-hash and leave the journal to the
+	 * kernel, as -p does with any journaled file system.
+	 */
+	if (sbckbad && !(preen && hotroot() &&
+	    (sblock->fs_flags & FS_DOWAPBL) != 0))
 		doskipclean = 0;
 	if (!quota2_check_doquota())
 		doskipclean = 0;
+
+	/*
+	 * A file system that FreeBSD made gets its own fields back only
+	 * when our journal is gone.  Whenever we replay the journal below,
+	 * checkfilesys() also removes it, and the full check that follows
+	 * frees an in-filesystem log; fsdb, which has no pass 5, leaves it
+	 * for the kernel to remove.  With -p and nothing else wrong, the
+	 * kernel replays and removes it instead, as it must for a root
+	 * file system mounted while we run.  A journal older than what
+	 * FreeBSD has written since is not replayed.
+	 */
+	if (jsave == FFS_JSAVE_STALE) {
+		pwarn("FILE SYSTEM WRITTEN BY FreeBSD SINCE THE JOURNAL; "
+		    "NOT REPLAYING IT\n");
+		doskipclean = 0;
+		if (fswritefd != -1)
+			sbdirty();
+	}
 
 	/* ffs_superblock_layout() == 2 */
 	if (sblock->fs_magic != FS_UFS1_MAGIC ||
@@ -205,6 +236,16 @@ setup(const char *dev, const char *origdev)
 				if (!quiet)
 					pwarn("file system is journaled; "
 					    "not checking\n");
+				/*
+				 * The corrected check-hash, without the
+				 * summary flush() would write: it is not
+				 * read in yet.
+				 */
+				if (sbckbad && sblk.b_dirty) {
+					bwrite(fswritefd, sblk.b_un.b_buf,
+					    sblk.b_bno, (long)sblk.b_size);
+					sblk.b_dirty = 0;
+				}
 				return (-1);
 			}
 			if (!quiet)
@@ -761,6 +802,126 @@ detect_byteorder(struct fs *fs, int sblockoff)
 	return -1;
 }
 
+static int
+jsave_unlink(struct inodesc *idesc)
+{
+	struct direct *dirp = idesc->id_dirp;
+
+	if (iswap32(dirp->d_ino) != idesc->id_parent ||
+	    memcmp(dirp->d_name, idesc->id_name, (size_t)dirp->d_namlen + 1))
+		return KEEPON;
+	dirp->d_ino = 0;
+	return ALTERED | STOP;
+}
+
+/*
+ * FreeBSD's fsck knows nothing of our in-filesystem log and moves its
+ * inode, unreferenced, to lost+found under its number.  Once FreeBSD has
+ * written since the journal, the log is of no use: remove it from there.
+ */
+static void
+jsave_stale_remove(void)
+{
+	struct inodesc idesc;
+	union dinode *dp;
+	char name[BUFSIZ];
+	ino_t lf;
+
+	if (jsave_logino < UFS_ROOTINO || jsave_logino >= maxino ||
+	    fswritefd == -1)
+		return;
+	dp = ginode(jsave_logino);
+	if ((iswap32(DIP(dp, flags)) & SF_LOG) == 0 ||
+	    (iswap16(DIP(dp, mode)) & IFMT) != IFREG ||
+	    iswap16(DIP(dp, nlink)) != 1)
+		return;
+
+	memset(&idesc, 0, sizeof(idesc));
+	idesc.id_type = DATA;
+	idesc.id_func = findino;
+	idesc.id_fix = IGNORE;		/* pass 2 has yet to check it */
+	idesc.id_number = UFS_ROOTINO;
+	idesc.id_name = lfname;
+	dp = ginode(UFS_ROOTINO);
+	if ((iswap16(DIP(dp, mode)) & IFMT) != IFDIR ||
+	    (ckinode(dp, &idesc) & FOUND) == 0)
+		return;
+	lf = idesc.id_parent;
+	if (lf < UFS_ROOTINO || lf >= maxino)
+		return;
+
+	(void)lftempname(name, jsave_logino);	/* FreeBSD's too */
+	memset(&idesc, 0, sizeof(idesc));
+	idesc.id_type = DATA;
+	idesc.id_func = jsave_unlink;
+	idesc.id_fix = IGNORE;
+	idesc.id_number = lf;
+	idesc.id_name = name;
+	idesc.id_parent = jsave_logino;
+	dp = ginode(lf);
+	if ((iswap16(DIP(dp, mode)) & IFMT) != IFDIR)
+		return;
+	pwarn("OLD JOURNAL I=%" PRIu64 " IN %s", jsave_logino, lfname);
+	if (preen)
+		printf(" (REMOVED)\n");
+	if (!preen && reply("REMOVE") == 0)
+		return;
+	if ((ckinode(dp, &idesc) & ALTERED) == 0)
+		return;
+	dp = ginode(jsave_logino);
+	clearinode(dp);
+	inodirty();
+	/* pass 1 reads inodes from disk, not the cache */
+	flush(fswritefd, pbp);
+}
+
+/*
+ * Remove our journal from a file system that FreeBSD made, once it has
+ * been replayed.  The blocks of an in-filesystem log are freed by pass 5,
+ * so this is for checkfilesys() alone.
+ */
+void
+jsave_remove(void)
+{
+	union dinode *dp;
+	uint64_t ino;
+
+	if (jsave == FFS_JSAVE_STALE) {
+		jsave_stale_remove();
+		return;
+	}
+	if ((jsave != FFS_JSAVE_JOURNAL && jsave != FFS_JSAVE_OLDLOG) ||
+	    !ffs_jsave_haslog(sblock) || fswritefd == -1)
+		return;
+
+	ino = 0;
+	if (sblock->fs_journal_version == UFS_WAPBL_VERSION &&
+	    sblock->fs_journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM)
+		ino = sblock->fs_journallocs[UFS_WAPBL_INFS_INO];
+
+	/*
+	 * Drop the journal on disk, not clean, before the log inode and
+	 * pass 5 free its blocks: stopping in between must not leave a
+	 * superblock that places a new journal on free blocks.
+	 */
+	pwarn("REMOVING JOURNAL\n");
+	memset(&sblock->fs_journal_version, 0, sizeof(sblock->fs_jsave));
+	sblock->fs_flags &= ~FS_DOWAPBL;
+	sblock->fs_clean &= ~FS_ISCLEAN;
+	sbdirty();
+	flush(fswritefd, &sblk);
+
+	if (ino >= UFS_ROOTINO && ino < maxino) {
+		dp = ginode(ino);
+		if ((iswap32(DIP(dp, flags)) & SF_LOG) != 0) {
+			clearinode(dp);
+			inodirty();
+			/* pass 1 reads inodes from disk, not the cache */
+			flush(fswritefd, pbp);
+		}
+	}
+}
+
 /*
  * Set the check-hash of the superblock about to be written, as it lies
  * in sblk: byte order and magic already those of the disk.
@@ -868,7 +1029,13 @@ suj_newmtime(void)
 		mtime = now;
 	else if (mtime < INT64_MAX)
 		mtime++;
-	unclean = (fs->fs_clean & FS_ISCLEAN) == 0;
+	/* fs_clean is 0 on disk while it has our journal (ffs_jsave.c). */
+	if (iswap32(fs->fs_jsave_magic) == FS_JSAVE_MAGIC &&
+	    (fs->fs_jsave_view & FS_JSAVE_FBSDVIEW) == 0 &&
+	    fs->fs_jsave_time == fs->fs_time)
+		unclean = (fs->fs_jsave_clean & FS_ISCLEAN) == 0;
+	else
+		unclean = (fs->fs_clean & FS_ISCLEAN) == 0;
 	fs->fs_mtime = iswap64(mtime);
 	if (unclean)
 		fs->fs_flags |= iswap32(FS_NEEDSFSCK);
@@ -1043,6 +1210,11 @@ out:
 	 * fs_metackhash the check-hashes we maintain; sbdirty() puts the
 	 * bit back.
 	 */
+	jsave_logino = 0;
+	if (sblock->fs_journal_version == UFS_WAPBL_VERSION &&
+	    sblock->fs_journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM)
+		jsave_logino = sblock->fs_journallocs[UFS_WAPBL_INFS_INO];
+	jsave = ffs_jsave_read(sblock);
 	sbckbad = 0;
 	if (ffs_ckhash_present(sblock)) {
 		sblock->fs_flags &= ~FS_METACKHASH;

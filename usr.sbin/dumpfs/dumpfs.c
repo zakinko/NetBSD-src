@@ -290,6 +290,16 @@ fix_superblock(struct fs *fs, uint16_t *opostbl)
 		fs->fs_old_nrpos = 8;
 }
 
+/* One of FreeBSD's fields kept in fs_jsave, which is as on disk. */
+static intmax_t
+jsave64(const struct fs *fs, size_t i)
+{
+	uint64_t v;
+
+	memcpy(&v, fs->fs_jsave + i * sizeof(v), sizeof(v));
+	return (intmax_t)(int64_t)(needswap ? bswap64(v) : v);
+}
+
 static int
 print_superblock(struct fs *fs, uint16_t *opostbl,
     const char *name, int fd, off_t sblock)
@@ -297,6 +307,8 @@ print_superblock(struct fs *fs, uint16_t *opostbl,
 	int i, size;
 	time_t t;
 	int32_t fsflags;
+	struct fs jfs;
+	int jsave;
 
 	printf("format\tFFSv%d%s\n", is_ufs2+1,
 	       fs->fs_magic == FS_UFS2EA_MAGIC ? "ea" : "");
@@ -405,13 +417,39 @@ print_superblock(struct fs *fs, uint16_t *opostbl,
 		    fs->fs_old_csshift, fs->fs_old_csmask);
 	printf("\ncgrotor\t%d\tfmod\t%d\tronly\t%d\tclean\t0x%02x\n",
 	    fs->fs_cgrotor, fs->fs_fmod, fs->fs_ronly, fs->fs_clean);
+	/*
+	 * On a file system that FreeBSD made the journal fields are
+	 * FreeBSD's fs_unrefs, fs_providersize and fs_metaspace unless it
+	 * has our journal, and FS_DOWAPBL is its FS_NFS4ACLS: print our
+	 * view, as the kernel has it, and FreeBSD's fields beside it
+	 * (see ffs_jsave.c).
+	 */
+	jfs = *fs;
+	jsave = ffs_jsave_read(&jfs);
 	printf("wapbl version 0x%x\tlocation %u\tflags 0x%x\n",
-	    fs->fs_journal_version, fs->fs_journal_location,
-	    fs->fs_journal_flags);
+	    jfs.fs_journal_version, jfs.fs_journal_location,
+	    jfs.fs_journal_flags);
 	printf("wapbl loc0 %" PRIu64 "\tloc1 %" PRIu64,
-	    fs->fs_journallocs[0], fs->fs_journallocs[1]);
+	    jfs.fs_journallocs[0], jfs.fs_journallocs[1]);
 	printf("\tloc2 %" PRIu64 "\tloc3 %" PRIu64 "\n",
-	    fs->fs_journallocs[2], fs->fs_journallocs[3]);
+	    jfs.fs_journallocs[2], jfs.fs_journallocs[3]);
+	if (jsave != FFS_JSAVE_NONE) {
+		static const char * const jsavenames[] = {
+			[FFS_JSAVE_FBSD] = "FreeBSD's",
+			[FFS_JSAVE_JOURNAL] = "journal, FreeBSD's kept",
+			[FFS_JSAVE_STALE] =
+			    "journal older than FreeBSD's writes",
+			[FFS_JSAVE_OLDLOG] = "journal over FreeBSD's",
+		};
+
+		printf("journal fields\t%s\n", jsavenames[jsave]);
+		printf("unrefs\t%jd\tprovidersize\t%jd\tmetaspace\t%jd\n",
+		    jsave64(&jfs, 0), jsave64(&jfs, 1), jsave64(&jfs, 2));
+	}
+	if (fs->fs_jsave_magic == FS_JSAVE_MAGIC)
+		printf("jsave flags 0x%x\tview 0x%x\tclean 0x%02x\t"
+		    "time %jd\n", fs->fs_jsave_flags, fs->fs_jsave_view,
+		    fs->fs_jsave_clean, (intmax_t)fs->fs_jsave_time);
 	printf("snapshot inodes");
 	for (int s = 0; s < FSMAXSNAP; s++) {
 		printf(" %u", fs->fs_snapinum[s]);
@@ -432,7 +470,7 @@ print_superblock(struct fs *fs, uint16_t *opostbl,
 		printf("journaled soft-updates ");
 	if (fs->fs_flags & FS_POSIX1EACLS)
 		printf("posix1e acls ");
-	if (fs->fs_flags & FS_NFS4ACLS)
+	if (jfs.fs_flags & FS_NFS4ACLS)
 		printf("nfs4 acls ");
 	if (fs->fs_flags & FS_MULTILABEL)
 		printf("multilabel ");
@@ -440,7 +478,7 @@ print_superblock(struct fs *fs, uint16_t *opostbl,
 		printf("gjournal ");
 	if (fs->fs_flags & FS_FLAGS_UPDATED)
 		printf("fs_flags expanded ");
-	if (fs->fs_flags & FS_DOWAPBL)
+	if (jfs.fs_flags & FS_DOWAPBL)
 		printf("wapbl ");
 	if (ffs_ckhash_present(fs)) {
 		/* FS_METACKHASH is the bit of FS_DOQUOTA2. */
@@ -773,20 +811,24 @@ print_journal(const char *name, int fd)
 	size_t count, blklen, bno, skip, seq;
 	off_t boff, head, tail, len;
 	uint32_t generation;
+	struct fs jfs;
 
-	if (afs.fs_journal_version != UFS_WAPBL_VERSION)
+	/* These may be FreeBSD's fields, see print_superblock(). */
+	jfs = afs;
+	(void)ffs_jsave_read(&jfs);
+	if (jfs.fs_journal_version != UFS_WAPBL_VERSION)
 		return 0;
 
 	generation = 0;
 	head = tail = 0;
 
-	switch (afs.fs_journal_location) {
+	switch (jfs.fs_journal_location) {
 	case UFS_WAPBL_JOURNALLOC_END_PARTITION:
 	case UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM:
 
-		off    = afs.fs_journallocs[0];
-		count  = afs.fs_journallocs[1];
-		blklen = afs.fs_journallocs[2];
+		off    = jfs.fs_journallocs[0];
+		count  = jfs.fs_journallocs[1];
+		blklen = jfs.fs_journallocs[2];
 
 		if (blklen == 0) {
 			warnx("%s: zero block length", name);

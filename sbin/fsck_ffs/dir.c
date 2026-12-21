@@ -90,7 +90,6 @@ static int expanddir(union dinode *, char *);
 static void freedir(ino_t, ino_t);
 static struct direct *fsck_readdir(struct inodesc *);
 static struct bufarea *getdirblk(daddr_t, long);
-static int lftempname(char *, ino_t);
 static int mkentry(struct inodesc *);
 void reparent(ino_t, ino_t);
 
@@ -924,7 +923,7 @@ freedir(ino_t ino, ino_t parent)
 /*
  * generate a temporary name for the lost+found directory.
  */
-static int
+int
 lftempname(char *bufp, ino_t ino)
 {
 	ino_t in;

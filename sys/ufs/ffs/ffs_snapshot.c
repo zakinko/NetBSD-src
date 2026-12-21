@@ -851,6 +851,12 @@ snapshot_writefs(struct mount *mp, struct vnode *vp, void *sbbuf)
 	/* The in-core superblock has FS_METACKHASH clear, see ffs_sbupdate(). */
 	if (copyfs->fs_metackhash != 0)
 		copyfs->fs_flags |= FS_METACKHASH;
+	/*
+	 * As ffs_sbupdate() does: otherwise the fs_jsave_time of the copy
+	 * is not its fs_time, and its journal is taken as older than what
+	 * FreeBSD wrote since.
+	 */
+	ffs_jsave_write(copyfs);
 #ifdef FFS_EI
 	if (UFS_FSNEEDSWAP(fs)) {
 		ffs_sb_swap(copyfs, copyfs);

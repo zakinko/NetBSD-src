@@ -25,4 +25,7 @@ for who in u1 u2; do
   sed "s/^/$label v3 $w /" /var/tmp/out-$who
   echo "$label v3 $w server rpc $c0 -> $(rw), file $(od -An -c $f | head -1)"
 done
+[ -x /var/tmp/probe-create ] || cc -O -Wall -o /var/tmp/probe-create "$(dirname "$0")/create.c"
+rm -f /export/e/c-$label
+su -m u1 -c "/var/tmp/probe-create /m3/e/c-$label" 2>&1 | sed "s/^/$label v3 owner-ro /"
 umount -f /m3

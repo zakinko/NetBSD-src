@@ -1,13 +1,13 @@
 name: nfsd strictaccess (NetBSD)
 on:
   push:
-    branches: [nfsd-strict-access]
+    branches: [nfsd-strict-access-20261221]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   netbsd:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -15,8 +15,9 @@ jobs:
           sparse-checkout: ci/nfsd-strict
       - name: change under test
         run: |
-          git fetch -q --depth=20 origin trunk ${{ github.sha }}
-          git diff $(git merge-base FETCH_HEAD ${{ github.sha }}) ${{ github.sha }} -- sys usr.sbin > ci/nfsd-strict/change.diff
+          git fetch -q --depth=20 origin ${{ github.sha }}
+          body=$(git log -1 --format=%H --grep='^nfs: Add a -strictaccess export option' ${{ github.sha }})
+          git diff $body~1 $body -- sys usr.sbin > ci/nfsd-strict/change.diff
           wc -l ci/nfsd-strict/change.diff
       - uses: vmactions/netbsd-vm@v1
         with:

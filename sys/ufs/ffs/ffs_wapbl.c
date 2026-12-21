@@ -310,6 +310,53 @@ done:
 	return 0;
 }
 
+/*
+ * A file system that FreeBSD made gets its own fields back on disk only
+ * when it has no journal (see ffs_jsave.c), so remove ours once it is
+ * no longer in use: at unmount, when going read-only, and when mounted
+ * without a log.
+ */
+int
+ffs_wapbl_jsave_restore(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct fs *fs = ump->um_fs;
+	uint8_t clean;
+	int error;
+
+	CTASSERT(sizeof(fs->fs_jsave) ==
+	    offsetof(struct fs, fs_quota_magic) -
+	    offsetof(struct fs, fs_journal_version));
+
+	if (fs->fs_jsave_magic != FS_JSAVE_MAGIC || fs->fs_ronly ||
+	    mp->mnt_wapbl != NULL || !ffs_jsave_journal(fs))
+		return 0;
+	KASSERT((fs->fs_flags & FS_DOWAPBL) == 0);
+
+	/*
+	 * Freeing an in-filesystem log leaves cylinder groups and the
+	 * inode to be written after the superblock that drops the
+	 * journal, so that superblock must not say clean, and neither
+	 * may the one on disk before the log inode is truncated.
+	 */
+	clean = fs->fs_clean;
+	fs->fs_clean &= ~FS_ISCLEAN;
+	error = ffs_sbupdate(ump, MNT_WAIT);
+	if (error == 0)
+		error = wapbl_remove_log(mp);
+	if (error == 0)
+		error = ffs_cgupdate(ump, MNT_WAIT);
+	if (error == 0) {
+		vn_lock(ump->um_devvp, LK_EXCLUSIVE | LK_RETRY);
+		error = VOP_FSYNC(ump->um_devvp, FSCRED, FSYNC_WAIT, 0, 0);
+		VOP_UNLOCK(ump->um_devvp);
+	}
+	fs->fs_clean = clean;
+	if (error == 0 && (clean & FS_ISCLEAN) != 0)
+		error = ffs_sbupdate(ump, MNT_WAIT);
+	return error;
+}
+
 int
 ffs_wapbl_start(struct mount *mp)
 {
@@ -405,9 +452,14 @@ ffs_wapbl_start(struct mount *mp)
 				}
 			}
 
-		} else if (fs->fs_flags & FS_DOWAPBL) {
-			fs->fs_fmod = 1;
-			fs->fs_flags &= ~FS_DOWAPBL;
+		} else {
+			if (fs->fs_flags & FS_DOWAPBL) {
+				fs->fs_fmod = 1;
+				fs->fs_flags &= ~FS_DOWAPBL;
+			}
+			error = ffs_wapbl_jsave_restore(mp);
+			if (error)
+				return error;
 		}
 	}
 

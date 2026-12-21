@@ -246,6 +246,9 @@ main(int argc, char *argv[])
 	active = !Fflag && isactive(fi, &sfs);
 	getsb(&sblock, special);
 	hasckhash = ffs_ckhash_present(&sblock);
+	/* The journal fields of a file system FreeBSD made, see ffs_jsave.c */
+	if (ffs_jsave_read(&sblock) == FFS_JSAVE_STALE)
+		warnx("FreeBSD has written since the log; it is dropped");
 
 #define CHANGEVAL(old, new, type, suffix) do				\
 	if ((uint32_t)(new) != (uint32_t)-1) {				\
@@ -468,6 +471,7 @@ main(int argc, char *argv[])
 	}
 
 	memcpy(&buf, (char *)&sblock, SBLOCKSIZE);
+	ffs_jsave_write((struct fs *)&buf);
 	if (needswap)
 		ffs_sb_swap((struct fs*)&buf, (struct fs*)&buf);
 	if (hasckhash && (sblock.fs_metackhash & CK_SUPERBLOCK) != 0) {

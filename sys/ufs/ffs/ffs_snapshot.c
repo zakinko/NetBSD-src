@@ -848,6 +848,12 @@ snapshot_writefs(struct mount *mp, struct vnode *vp, void *sbbuf)
 	blkno = ffs_fragstoblks(fs, fs->fs_csaddr);
 	len = howmany(fs->fs_cssize, fs->fs_bsize);
 	space = copyfs->fs_csp;
+	/*
+	 * As ffs_sbupdate() does: otherwise the fs_jsave_time of the copy
+	 * is not its fs_time, and its journal is taken as older than what
+	 * FreeBSD wrote since.
+	 */
+	ffs_jsave_write(copyfs);
 #ifdef FFS_EI
 	if (UFS_FSNEEDSWAP(fs)) {
 		ffs_sb_swap(copyfs, copyfs);

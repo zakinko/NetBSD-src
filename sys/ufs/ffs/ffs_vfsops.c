@@ -684,6 +684,13 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return error;
 			}
 		}
+		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
+			/* If this fails, the next mount or fsck_ffs does it. */
+			error = ffs_wapbl_jsave_restore(mp);
+			if (error)
+				printf("%s: cannot remove the log: error %d\n",
+				    fs->fs_fsmnt, error);
+		}
 #endif /* WAPBL */
 
 		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
@@ -748,7 +755,23 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				wapbl_replay_stop(mp->mnt_wapbl_replay);
 				fs->fs_clean = FS_WASCLEAN;
 			}
+#else /* !WAPBL */
+			/* See ffs_mountfs(). */
+			if ((fs->fs_flags & FS_DOWAPBL) &&
+			    fs->fs_jsave_magic == FS_JSAVE_MAGIC) {
+				fs->fs_flags &= ~FS_DOWAPBL;
+				fs->fs_clean = 0;
+			}
 #endif /* WAPBL */
+			/* See ffs_mountfs(). */
+			if (fs->fs_jsave_magic == FS_JSAVE_MAGIC) {
+				error = ffs_sbupdate(ump, MNT_WAIT);
+				if (error) {
+					DPRINTF("ffs_sbupdate returned %d",
+					    error);
+					return error;
+				}
+			}
 			if (fs->fs_snapinum[0] != 0)
 #ifndef FFS_NO_SNAPSHOT
 				ffs_snapshot_mount(mp);
@@ -848,8 +871,13 @@ ffs_suj_check(struct mount *mp, struct fs *fs, int ronly)
 	if (ronly)
 		return 0;
 
-	/* Only FreeBSD can tell what its journal has to say. */
-	if (((fs->fs_clean & FS_ISCLEAN) == 0 ||
+	/*
+	 * Only FreeBSD can tell what its journal has to say, but ours
+	 * has the last word over a file system that has it.
+	 */
+	if (!(fs->fs_jsave_magic == FS_JSAVE_MAGIC &&
+	    (fs->fs_flags & FS_DOWAPBL) != 0) &&
+	    ((fs->fs_clean & FS_ISCLEAN) == 0 ||
 	    (fs->fs_flags & FS_NEEDSFSCK) != 0) &&
 	    (mp->mnt_flag & MNT_FORCE) == 0) {
 		uprintf("%s: journaled soft updates and not clean, "
@@ -980,6 +1008,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	newfs->fs_active = fs->fs_active;
 	memcpy(fs, newfs, (u_int)fs_sbsize);
 	kmem_free(newfs, fs_sbsize);
+	(void)ffs_jsave_read(fs);
 
 	/*
 	 * Recheck for Apple UFS filesystem.
@@ -1251,6 +1280,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 	daddr_t sblockloc = 0;
 	int blks, fstype = 0;
 	int error, i, bsize, ronly, bset = 0;
+	bool sbunclean = false;
 #ifdef FFS_EI
 	int needswap = 0;		/* keep gcc happy */
 #endif
@@ -1439,6 +1469,18 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		}
 	}
 
+	switch (ffs_jsave_read(fs)) {
+	case FFS_JSAVE_STALE:
+		uprintf("%s: FreeBSD has written since the log, "
+		    "not replaying it\n", mp->mnt_stat.f_mntonname);
+		break;
+	case FFS_JSAVE_OLDLOG:
+		uprintf("%s: log written over FreeBSD's superblock fields, "
+		    "which are reset when it is removed\n",
+		    mp->mnt_stat.f_mntonname);
+		break;
+	}
+
 #ifdef WAPBL
 	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL)) {
 		error = ffs_wapbl_replay_start(mp, fs, devvp);
@@ -1479,6 +1521,18 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		error = EPERM;
 		DPRINTF("no force %d", error);
 		goto out;
+	}
+	/*
+	 * What we write is newer than the journal we cannot replay.  On a
+	 * file system that FreeBSD made, ffs_sbupdate() would store our
+	 * fs_time as the time of the journal, and a kernel with WAPBL would
+	 * then replay it over what we wrote.  Drop it, as ffs_wapbl_start()
+	 * does on a mount without a log, and keep the file system unclean.
+	 */
+	if (!ronly && (fs->fs_flags & FS_DOWAPBL) &&
+	    fs->fs_jsave_magic == FS_JSAVE_MAGIC) {
+		fs->fs_flags &= ~FS_DOWAPBL;
+		fs->fs_clean = 0;
 	}
 #endif /* !WAPBL */
 
@@ -1724,6 +1778,20 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		goto out1;
 #endif
 	}
+	/*
+	 * FreeBSD takes the file system as clean, or trusts its journal of
+	 * soft updates while fs_mtime is unchanged, as long as the
+	 * superblock on disk says so.  Change that before anything else
+	 * is written, such as the inode and blocks of a new log.
+	 */
+	if (!ronly && fs->fs_jsave_magic == FS_JSAVE_MAGIC) {
+		error = ffs_sbupdate(ump, MNT_WAIT);
+		if (error) {
+			DPRINTF("ffs_sbupdate returned %d", error);
+			goto out1;
+		}
+		sbunclean = true;
+	}
 #ifdef WAPBL
 	if (!ronly) {
 		KDASSERT(fs->fs_ronly == 0);
@@ -1771,6 +1839,11 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 
 	return (0);
 out1:
+	/* Failing to mount leaves a clean file system clean, as before. */
+	if (sbunclean && fs->fs_clean == FS_WASCLEAN && mp->mnt_wapbl == NULL) {
+		fs->fs_clean = FS_ISCLEAN;
+		(void)ffs_sbupdate(ump, MNT_WAIT);
+	}
 	ffs_cg_ckhash_stop(mp, ump);
 	kmem_free(fs->fs_csp, allocsbsize);
 out:
@@ -2018,6 +2091,10 @@ ffs_unmount(struct mount *mp, int mntflags)
 	if (error) {
 		return error;
 	}
+	/* If this fails, the next mount or fsck_ffs does it. */
+	if (fs->fs_ronly == 0 && (error = ffs_wapbl_jsave_restore(mp)) != 0)
+		printf("%s: cannot remove the log: error %d\n",
+		    fs->fs_fsmnt, error);
 #endif /* WAPBL */
 
 	ffs_cg_ckhash_stop(mp, ump);
@@ -2675,6 +2752,7 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	 * Neither fsck_ffs sets it again; FS_SUJ, which stays, says it
 	 * belongs, and ffs_suj_check() and our fsck_ffs put it back.
 	 */
+	ffs_jsave_write(bfs);	/* first, to keep our fs_clean */
 	if ((bfs->fs_flags & FS_SUJ) && (bfs->fs_clean & FS_ISCLEAN) == 0) {
 		bfs->fs_clean = 0;
 		bfs->fs_flags |= FS_NEEDSFSCK;

@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 10
       - uses: actions/cache@v4
         with:
           path: tools-out
@@ -27,7 +27,7 @@ jobs:
       - name: warnings in the touched files, before and after
         run: |
           k=$(find obj -type d -path '*compile/GENERIC' | head -1)
-          base=$(git rev-parse HEAD~2)
+          base=$(git log -1 --format=%H --grep="^nfs: Add a -strictaccess export option")~1
           files=$(git diff --name-only $base HEAD -- sys | grep '\.c$')
           objs=$(for f in $files; do basename ${f%.c}.o; done)
           echo "touched: $files"

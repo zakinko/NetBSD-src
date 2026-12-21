@@ -83,6 +83,7 @@ static int wapbl_create_infs_log(struct mount *, struct fs *, struct vnode *,
 static void wapbl_find_log_start(struct mount *, struct vnode *, off_t,
     daddr_t *, daddr_t *, size_t *);
 static int wapbl_remove_log(struct mount *);
+static bool wapbl_has_log(const struct fs *);
 static int wapbl_allocate_log_file(struct mount *, struct vnode *,
     daddr_t *, size_t *, uint64_t *);
 
@@ -310,6 +311,52 @@ done:
 	return 0;
 }
 
+static bool
+wapbl_has_log(const struct fs *fs)
+{
+
+	return fs->fs_journal_version != 0 ||
+	    fs->fs_journal_location != UFS_WAPBL_JOURNALLOC_NONE ||
+	    fs->fs_journal_flags != 0 ||
+	    fs->fs_journallocs[0] != 0 || fs->fs_journallocs[1] != 0 ||
+	    fs->fs_journallocs[2] != 0 || fs->fs_journallocs[3] != 0;
+}
+
+/*
+ * A file system that FreeBSD made gets its own fields back on disk only
+ * when it has no journal (see ffs_jsave.c), so remove ours once it is
+ * no longer in use: at unmount, when going read-only, and when mounted
+ * without a log.
+ */
+int
+ffs_wapbl_jsave_restore(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct fs *fs = ump->um_fs;
+	int error;
+
+	CTASSERT(sizeof(fs->fs_jsave) ==
+	    offsetof(struct fs, fs_quota_magic) -
+	    offsetof(struct fs, fs_journal_version));
+
+	if (fs->fs_jsave_magic != FS_JSAVE_MAGIC || fs->fs_ronly ||
+	    mp->mnt_wapbl != NULL || !wapbl_has_log(fs))
+		return 0;
+	KASSERT((fs->fs_flags & FS_DOWAPBL) == 0);
+
+	error = wapbl_remove_log(mp);
+	if (error)
+		return error;
+	/* Freeing an in-filesystem log has left cylinder groups dirty. */
+	error = ffs_cgupdate(ump, MNT_WAIT);
+	if (error)
+		return error;
+	vn_lock(ump->um_devvp, LK_EXCLUSIVE | LK_RETRY);
+	error = VOP_FSYNC(ump->um_devvp, FSCRED, FSYNC_WAIT, 0, 0);
+	VOP_UNLOCK(ump->um_devvp);
+	return error;
+}
+
 int
 ffs_wapbl_start(struct mount *mp)
 {
@@ -405,9 +452,14 @@ ffs_wapbl_start(struct mount *mp)
 				}
 			}
 
-		} else if (fs->fs_flags & FS_DOWAPBL) {
-			fs->fs_fmod = 1;
-			fs->fs_flags &= ~FS_DOWAPBL;
+		} else {
+			if (fs->fs_flags & FS_DOWAPBL) {
+				fs->fs_fmod = 1;
+				fs->fs_flags &= ~FS_DOWAPBL;
+			}
+			error = ffs_wapbl_jsave_restore(mp);
+			if (error)
+				return error;
 		}
 	}
 

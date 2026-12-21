@@ -81,6 +81,10 @@ ffs_sb_swap(const struct fs *o, struct fs *n)
 	n->fs_quota_magic = bswap32(o->fs_quota_magic);
 	for (i = 0; i < MAXQUOTAS; i++)
 		n->fs_quotafile[i] = bswap64(o->fs_quotafile[i]);
+	n->fs_jsave_magic = bswap32(o->fs_jsave_magic);
+	n->fs_jsave_flags = bswap32(o->fs_jsave_flags);
+	n->fs_jsave_time = bswap64(o->fs_jsave_time);
+	/* fs_jsave is not swapped, as the journal fields are not */
 	n->fs_sblockloc = bswap64(o->fs_sblockloc);
 	ffs_csumtotal_swap(&o->fs_cstotal, &n->fs_cstotal);
 	n->fs_time = bswap64(o->fs_time);

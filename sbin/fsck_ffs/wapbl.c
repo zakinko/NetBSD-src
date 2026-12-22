@@ -159,6 +159,30 @@ is_journal_inode(ino_t ino)
 	return 0;
 }
 
+/*
+ * Whether the log in the file system is still that of the inode that the
+ * superblock names; see wapbl_check_infs_log() in the kernel.
+ */
+static int
+infs_log_ok(void)
+{
+	const uint64_t ino = sblock->fs_journallocs[UFS_WAPBL_INFS_INO];
+	char *buf;
+	int ok;
+
+	if (ino < UFS_ROOTINO ||
+	    ino >= (uint64_t)sblock->fs_ncg * sblock->fs_ipg)
+		return 0;
+	buf = aligned_alloc(DEV_BSIZE, sblock->fs_bsize);
+	if (buf == NULL)
+		errexit("cannot allocate space for the inode of the log");
+	ok = bread(fsreadfd, buf, FFS_FSBTODB(sblock,
+	    ino_to_fsba(sblock, ino)), sblock->fs_bsize) == 0 &&
+	    ffs_infs_log_ok(sblock, buf, needswap);
+	free(buf);
+	return ok;
+}
+
 int
 check_wapbl(void)
 {
@@ -199,6 +223,19 @@ check_wapbl(void)
 				  sblock->fs_journallocs[UFS_WAPBL_INFS_COUNT];
 				blksize =
 				  sblock->fs_journallocs[UFS_WAPBL_INFS_BLKSZ];
+				if (infs_log_ok())
+					break;
+				pfatal("I=%" PRIu64 " IS NOT THAT OF THE "
+				    "JOURNAL",
+				    sblock->fs_journallocs[UFS_WAPBL_INFS_INO]);
+				if (reply("CONTINUE") == 0) {
+					exit(FSCK_EXIT_CHECK_FAILED);
+				}
+				pwarn("CLEARING EXISTING JOURNAL\n");
+				sblock->fs_flags &= ~FS_DOWAPBL;
+				sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
+				sbdirty();
+				ret = FSCK_EXIT_CHECK_FAILED;
 				break;
 			default:
 				pfatal("INVALID JOURNAL LOCATION %d",

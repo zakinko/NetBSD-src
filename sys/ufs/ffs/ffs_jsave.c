@@ -67,6 +67,7 @@
 __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <sys/param.h>
+#include <sys/stat.h>
 #if defined(_KERNEL)
 #include <sys/systm.h>
 #include <sys/vnode.h>
@@ -76,9 +77,11 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#define FFS_EI /* always include byteswapped filesystems support */
 #endif
 
 #include <ufs/ufs/dinode.h>
+#include <ufs/ufs/ufs_bswap.h>
 #include <ufs/ufs/ufs_wapbl.h>
 #include <ufs/ffs/fs.h>
 #include <ufs/ffs/ffs_extern.h>
@@ -222,6 +225,42 @@ ffs_jsave_tag(const struct fs *fs, size_t i)
 
 __CTASSERT(sizeof(((struct fs *)0)->fs_jsave) ==
     8 * sizeof(((struct fs *)0)->fs_jsave_tag));
+
+/*
+ * Whether iblk, the block of the inode that fs names as the one of the log
+ * in the file system, has it as such: allocated, SF_LOG, starting where
+ * the log does and as large.
+ */
+int
+ffs_infs_log_ok(const struct fs *fs, const void *iblk, int needswap)
+{
+	const uint64_t ino = fs->fs_journallocs[UFS_WAPBL_INFS_INO];
+	const uint64_t blksz = fs->fs_journallocs[UFS_WAPBL_INFS_BLKSZ];
+	const struct ufs1_dinode *dp1;
+	const struct ufs2_dinode *dp2;
+	uint64_t addr, size;
+	uint32_t flags;
+	uint16_t mode;
+
+	if (fs->fs_magic == FS_UFS1_MAGIC) {
+		dp1 = (const struct ufs1_dinode *)iblk + ino_to_fsbo(fs, ino);
+		mode = ufs_rw16(dp1->di_mode, needswap);
+		flags = ufs_rw32(dp1->di_flags, needswap);
+		size = ufs_rw64(dp1->di_size, needswap);
+		addr = ufs_rw32(dp1->di_db[0], needswap);
+	} else {
+		dp2 = (const struct ufs2_dinode *)iblk + ino_to_fsbo(fs, ino);
+		mode = ufs_rw16(dp2->di_mode, needswap);
+		flags = ufs_rw32(dp2->di_flags, needswap);
+		size = ufs_rw64(dp2->di_size, needswap);
+		addr = ufs_rw64(dp2->di_db[0], needswap);
+	}
+	return (mode & IFMT) == IFREG && (flags & SF_LOG) != 0 &&
+	    blksz != 0 && addr != 0 &&
+	    addr * fs->fs_fsize / blksz ==
+	    fs->fs_journallocs[UFS_WAPBL_INFS_ADDR] &&
+	    fs->fs_journallocs[UFS_WAPBL_INFS_COUNT] <= size / blksz;
+}
 
 /*
  * Give a superblock just read from disk, in host byte order, our view.

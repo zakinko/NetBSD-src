@@ -47,6 +47,8 @@
  * than taking the file system as clean, and fs_jsave_time is the
  * fs_time we wrote, so that we notice when FreeBSD has written since,
  * and do not replay a journal that is older than what is on disk.
+ * fs_time counts seconds, so a write by FreeBSD in the very second of our
+ * last one is not noticed; FreeBSD has nothing finer in the superblock.
  *
  * Our writes are not ordered as soft updates would order them, so the
  * file system has FS_DOSOFTDEP clear on disk while it is not clean:
@@ -209,7 +211,9 @@ ffs_jsave_clear(struct fs *fs)
 
 /*
  * A tag of each of the five 8-byte fields that our journal fields
- * overlay, to tell afterwards which of them FreeBSD has changed.
+ * overlay, to tell afterwards which of them FreeBSD has changed.  There is
+ * room for 8 bits each: one change in 256 goes unnoticed, and the value
+ * from before our journal is then the one that is kept.
  */
 static uint8_t
 ffs_jsave_tag(const struct fs *fs, size_t i)

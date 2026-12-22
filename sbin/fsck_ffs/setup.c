@@ -502,6 +502,8 @@ setup(const char *dev, const char *origdev)
 	}
 	if (asblk.b_dirty && !bflag) {
 		/* sbdirty() also gives the copy its check-hash. */
+		if (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED))
+			sblock->fs_sblockactualloc = 0;	/* see ckfini() */
 		sbdirty();
 		memmove(asblk.b_un.b_fs, sblk.b_un.b_fs, (size_t)sblock->fs_sbsize);
 		flush(fswritefd, &asblk);

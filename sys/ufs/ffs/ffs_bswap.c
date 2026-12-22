@@ -85,6 +85,7 @@ ffs_sb_swap(const struct fs *o, struct fs *n)
 	n->fs_jsave_flags = bswap32(o->fs_jsave_flags);
 	n->fs_jsave_time = bswap64(o->fs_jsave_time);
 	/* fs_jsave is not swapped, as the journal fields are not */
+	n->fs_sblockactualloc = bswap64(o->fs_sblockactualloc);
 	n->fs_sblockloc = bswap64(o->fs_sblockloc);
 	ffs_csumtotal_swap(&o->fs_cstotal, &n->fs_cstotal);
 	n->fs_time = bswap64(o->fs_time);

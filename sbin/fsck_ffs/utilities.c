@@ -698,17 +698,20 @@ sb_oldfscompat_read(struct fs *fs, struct fs **fssave)
 void
 sb_oldfscompat_write(struct fs *fs, struct fs *fssave)
 {
-	if ((fs->fs_magic != FS_UFS1_MAGIC) ||
-	    (fs->fs_old_flags & FS_FLAGS_UPDATED))
+	if (fs->fs_magic != FS_UFS1_MAGIC)
 		return;
 
-	fs->fs_old_flags = fs->fs_flags;
+	/* As the kernel, keep these also with FS_FLAGS_UPDATED. */
 	fs->fs_old_time = fs->fs_time;
 	fs->fs_old_cstotal.cs_ndir = fs->fs_cstotal.cs_ndir;
 	fs->fs_old_cstotal.cs_nbfree = fs->fs_cstotal.cs_nbfree;
 	fs->fs_old_cstotal.cs_nifree = fs->fs_cstotal.cs_nifree;
 	fs->fs_old_cstotal.cs_nffree = fs->fs_cstotal.cs_nffree;
 
+	if (fs->fs_old_flags & FS_FLAGS_UPDATED)
+		return;
+
+	fs->fs_old_flags = fs->fs_flags;
 	fs->fs_flags = fssave->fs_flags;
 
 	if (fs->fs_old_postblformat == FS_42POSTBLFMT) {

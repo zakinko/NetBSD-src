@@ -2140,15 +2140,19 @@ ffs_oldfscompat_write(struct fs *fs, struct ufsmount *ump)
 {
 	int32_t *extrasave;
 
-	if ((fs->fs_magic != FS_UFS1_MAGIC) ||
-	    (fs->fs_old_flags & FS_FLAGS_UPDATED))
+	if (fs->fs_magic != FS_UFS1_MAGIC)
 		return;
 
+	/* OpenBSD reads these whatever FS_FLAGS_UPDATED says. */
 	fs->fs_old_time = fs->fs_time;
 	fs->fs_old_cstotal.cs_ndir = fs->fs_cstotal.cs_ndir;
 	fs->fs_old_cstotal.cs_nbfree = fs->fs_cstotal.cs_nbfree;
 	fs->fs_old_cstotal.cs_nifree = fs->fs_cstotal.cs_nifree;
 	fs->fs_old_cstotal.cs_nffree = fs->fs_cstotal.cs_nffree;
+
+	if (fs->fs_old_flags & FS_FLAGS_UPDATED)
+		return;
+
 	fs->fs_old_flags = fs->fs_flags;
 
 #if 0

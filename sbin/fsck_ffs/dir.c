@@ -444,7 +444,7 @@ void
 adjust(struct inodesc *idesc, int lcnt)
 {
 	union dinode *dp;
-	int16_t nlink;
+	uint16_t nlink;
 	int saveresolved;
 
 	dp = ginode(idesc->id_number);
@@ -562,7 +562,7 @@ linkup(ino_t orphan, ino_t parentdir, char *name)
 	ino_t oldlfdir;
 	struct inodesc idesc;
 	char tempname[BUFSIZ];
-	int16_t nlink;
+	uint16_t nlink;
 	uint16_t mode;
 
 	memset(&idesc, 0, sizeof(struct inodesc));

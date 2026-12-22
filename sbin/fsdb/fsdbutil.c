@@ -181,7 +181,7 @@ printstat(const char *cp, ino_t inum, union dinode *dp)
 	else
 		printf("GID=%u ", gid);
 
-	printf("LINKCNT=%hd FLAGS=0x%x BLKCNT=0x%llx GEN=0x%x\n",
+	printf("LINKCNT=%hu FLAGS=0x%x BLKCNT=0x%llx GEN=0x%x\n",
 		iswap16(DIP(dp, nlink)),
 	    iswap32(DIP(dp, flags)), (unsigned long long)blocks,
 		iswap32(DIP(dp, gen)));

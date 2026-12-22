@@ -110,13 +110,12 @@ pass4(void)
 							printf(
     "skipping unreferenced quota inode %" PRId64 "\n", inumber);
 						break;
-					} else if (n == (int16_t)iswap16(
-					    DIP(dp, nlink)) &&
+					} else if (n == iswap16(DIP(dp, nlink)) &&
 					    jsave_deadlog(inumber)) {
 						/* without a name at all */
 						clri(&idesc, "OLD JOURNAL", 1);
 					} else {
-						adjust(&idesc, (short)n);
+						adjust(&idesc, n);
 					}
 					break;
 				}

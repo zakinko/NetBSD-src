@@ -77,9 +77,9 @@ union dinode {
  * have its link count adjusted by the value remaining in ino_linkcnt.
  */
 struct inostat {
-	char    ino_state;	/* state of inode, see below */
-	char    ino_type;	/* type of inode */
-	short   ino_linkcnt;	/* number of links not found */
+	u_int	ino_state:4;	/* state of inode, see below */
+	u_int	ino_type:4;	/* type of inode */
+	int	ino_linkcnt:24;	/* number of links not found */
 };
 /*
  * Inode states.

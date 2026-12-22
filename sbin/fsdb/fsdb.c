@@ -481,7 +481,7 @@ CMDFUNC(quit)
 
 CMDFUNC(uplink)
 {
-	int16_t nlink;
+	uint16_t nlink;
 
 	if (!checkactive())
 		return 1;
@@ -496,7 +496,7 @@ CMDFUNC(uplink)
 
 CMDFUNC(downlink)
 {
-	int16_t nlink;
+	uint16_t nlink;
 
 	if (!checkactive())
 		return 1;

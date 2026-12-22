@@ -239,9 +239,11 @@ ffs_jsave_read(struct fs *fs)
 		/*
 		 * FreeBSD's fields, written while not clean or with only
 		 * a request for a log in fs_jsave: only the FS_DOSOFTDEP
-		 * that we clear on disk with FS_SUJ is to be kept.  Without
-		 * FS_SUJ the bit on disk is the one that counts, FreeBSD
-		 * may have cleared it since.  Soft updates did not keep
+		 * that we clear on disk with FS_SUJ is to be kept, as long
+		 * as nobody has written since.  FreeBSD writes another
+		 * fs_time, and its fsck and tunefs leave fs_clean set: then
+		 * the bit on disk is the one that counts, or we would undo
+		 * a tunefs -n disable.  Soft updates did not keep
 		 * what we wrote in order, so do not take the file system as
 		 * theirs; while it is not clean, FS_NEEDSFSCK is ours too
 		 * (see below).
@@ -250,7 +252,10 @@ ffs_jsave_read(struct fs *fs)
 			memcpy(req, fs->fs_jsave, sizeof(req));
 		else
 			memset(req, 0, sizeof(req));
-		flags = fs->fs_jsave_flags;
+		flags = 0;
+		if ((fs->fs_jsave_view & FS_JSAVE_FBSDVIEW) != 0 &&
+		    fs->fs_clean == 0 && fs->fs_jsave_time == fs->fs_time)
+			flags = fs->fs_jsave_flags;
 		ffs_jsave_keep(fs);
 		memcpy(&fs->fs_journal_version, req, sizeof(req));
 		if (fs->fs_flags & FS_SUJ)
@@ -285,9 +290,9 @@ ffs_jsave_read(struct fs *fs)
 				fs->fs_jsave_flags =
 				    (fs->fs_jsave_flags & ~FS_DOWAPBL) |
 				    (fs->fs_flags & FS_DOWAPBL);
-			if ((fs->fs_flags & FS_SUJ) == 0)
-				fs->fs_jsave_flags &= ~FS_DOSOFTDEP;
-			fs->fs_jsave_flags |= fs->fs_flags & FS_DOSOFTDEP;
+			fs->fs_jsave_flags =
+			    (fs->fs_jsave_flags & ~FS_DOSOFTDEP) |
+			    (fs->fs_flags & FS_DOSOFTDEP);
 			memset(&fs->fs_journal_version, 0,
 			    sizeof(fs->fs_jsave));
 			fs->fs_flags &= ~FS_DOWAPBL;
@@ -410,6 +415,7 @@ ffs_jsave_write(struct fs *fs)
 	 */
 	if ((fs->fs_clean & FS_ISCLEAN) == 0) {
 		fs->fs_jsave_view = FS_JSAVE_FBSDVIEW;
+		fs->fs_jsave_time = fs->fs_time;
 		fs->fs_jsave_flags &= FS_DOSOFTDEP;
 		ffs_jsave_putreq(fs, req, reqb);
 		ffs_jsave_softdep(fs);

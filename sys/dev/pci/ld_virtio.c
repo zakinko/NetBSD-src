@@ -157,8 +157,7 @@ struct virtio_blk_req {
 #define DUMMY_VR_BP				((void *)1)
 	bus_dmamap_t			vr_cmdsts;
 	bus_dmamap_t			vr_payload;
-	void *				vr_datap;
-	size_t				vr_datas;
+	struct virtio_blk_discard_write_zeroes vr_dwz;
 };
 
 struct ld_virtio_softc {
@@ -281,8 +280,6 @@ ld_virtio_alloc_reqs(struct ld_virtio_softc *sc, int qsize)
 					 "error code %d\n", r);
 			goto err_reqs;
 		}
-		vr->vr_datap = NULL;
-		vr->vr_datas = 0;
 	}
 	return 0;
 
@@ -711,11 +708,8 @@ ld_virtio_vq_done1(struct ld_virtio_softc *sc, struct virtio_softc *vsc,
 						      :BUS_DMASYNC_POSTWRITE);
 		break;
 	default:
-		if (vr->vr_datap == NULL)
-			break;
 		bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
-				0, vr->vr_datas, BUS_DMASYNC_POSTREAD |
-				BUS_DMASYNC_POSTWRITE);
+				0, sizeof(vr->vr_dwz), BUS_DMASYNC_POSTWRITE);
 		break;
 	}
 	bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
@@ -726,12 +720,6 @@ ld_virtio_vq_done1(struct ld_virtio_softc *sc, struct virtio_softc *vsc,
 	} else {
 		bp->b_error = 0;
 		bp->b_resid = 0;
-	}
-
-	if (vr->vr_datap != NULL) {
-		kmem_free(vr->vr_datap, vr->vr_datas);
-		vr->vr_datap = NULL;
-		vr->vr_datas = 0;
 	}
 
 	virtio_dequeue_commit(vsc, vq, slot);
@@ -1083,7 +1071,8 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
 
-	dwz = kmem_alloc(sizeof(*dwz), KM_SLEEP);
+	/* Part of vr, since the interrupt handler cannot kmem_free(). */
+	dwz = &vr->vr_dwz;
 
 	r = bus_dmamap_load(virtio_dmat(vsc), vr->vr_payload,
 	    dwz, sizeof(*dwz), NULL, BUS_DMA_WRITE | BUS_DMA_NOWAIT);
@@ -1091,7 +1080,6 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 		device_printf(sc->sc_dev,
 		    "discard payload dmamap failed, error code %d\n", r);
 		virtio_enqueue_abort(vsc, vq, slot);
-		kmem_free(dwz, sizeof(*dwz));
 		return r;
 	}
 
@@ -1100,7 +1088,6 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 	    VIRTIO_BLK_CTRL_SEGMENTS);
 	if (r != 0) {
 		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-		kmem_free(dwz, sizeof(*dwz));
 		return r;
 	}
 
@@ -1108,10 +1095,6 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 	vr->vr_hdr.ioprio = virtio_rw32(vsc, 0);
 	vr->vr_hdr.sector = virtio_rw64(vsc, 0);
 	vr->vr_bp = bp;
-
-	KASSERT(vr->vr_datap == NULL);
-	vr->vr_datap = dwz;
-	vr->vr_datas = sizeof(*dwz);
 
 	dwz->sector = virtio_rw64(vsc, blkno);
 	dwz->num_sectors = virtio_rw32(vsc, nblks);
@@ -1121,7 +1104,7 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 			0, sizeof(struct virtio_blk_req_hdr),
 			BUS_DMASYNC_PREWRITE);
 	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
-			0, vr->vr_datas, BUS_DMASYNC_PREWRITE);
+			0, sizeof(*dwz), BUS_DMASYNC_PREWRITE);
 	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_cmdsts,
 			offsetof(struct virtio_blk_req, vr_status),
 			sizeof(uint8_t),

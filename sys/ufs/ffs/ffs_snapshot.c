@@ -848,6 +848,7 @@ snapshot_writefs(struct mount *mp, struct vnode *vp, void *sbbuf)
 	blkno = ffs_fragstoblks(fs, fs->fs_csaddr);
 	len = howmany(fs->fs_cssize, fs->fs_bsize);
 	space = copyfs->fs_csp;
+	copyfs->fs_flags &= ~FS_INTERNAL;
 	/* The in-core superblock has FS_METACKHASH clear, see ffs_sbupdate(). */
 	if (copyfs->fs_metackhash != 0)
 		copyfs->fs_flags |= FS_METACKHASH;

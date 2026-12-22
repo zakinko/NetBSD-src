@@ -286,6 +286,9 @@ ckfini(int noint)
 			sblk.b_bno = SBLOCK_UFS1 / dev_bsize;
 		else
 			sblk.b_bno = sblock->fs_sblockloc / dev_bsize;
+		/* FreeBSD refuses a copy that says it is elsewhere. */
+		if (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED))
+			sblock->fs_sblockactualloc = 0;
 		sbdirty();
 		flush(fswritefd, &sblk);
 	}

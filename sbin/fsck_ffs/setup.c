@@ -94,7 +94,8 @@ int16_t sblkpostbl[256];
 /*
  * Read in a superblock finding an alternate if necessary.
  * Return 1 if successful, 0 if unsuccessful, -1 if filesystem
- * is already clean (preen mode only).
+ * is already clean (preen mode only), -2 if it is clean now that
+ * FreeBSD's journal has been processed.
  */
 int
 setup(const char *dev, const char *origdev)
@@ -340,6 +341,15 @@ setup(const char *dev, const char *origdev)
 			sbdirty();
 		}
 	}
+	/*
+	 * Where FreeBSD's own fsck would use the journal of its soft
+	 * updates, do so too.  If it cannot be used nothing has changed.
+	 */
+	if (fswritefd != -1 && doskipclean && !damaged && !bflag &&
+	    !needswap && (sblock->fs_flags & FS_SUJ) != 0 &&
+	    (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED)) &&
+	    suj_check(dev))
+		return (-2);
 	if (fswritefd != -1 && !sujdone &&
 	    (is_ufs2 || (sblock->fs_old_flags & FS_FLAGS_UPDATED)))
 		suj_newmtime();

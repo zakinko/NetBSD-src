@@ -86,6 +86,17 @@ will print the number of files on that file system,
 the number of used and free blocks,
 and the percentage of fragmentation.
 .Pp
+A file system with the journaled soft updates of
+.Fx
+that was not unmounted is recovered from their journal, as
+.Fx
+would do, and is not checked otherwise unless
+.Fl f
+is given.
+If the journal is damaged or does not belong to the last mount, if there are
+snapshots, or if the file system is in the other byte order, all of the
+file system is checked as usual.
+.Pp
 If sent a
 .Dv QUIT
 signal,

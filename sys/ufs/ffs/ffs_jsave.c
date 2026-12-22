@@ -69,6 +69,7 @@
 __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <sys/param.h>
+#include <sys/stat.h>
 #if defined(_KERNEL)
 #include <sys/systm.h>
 #include <sys/vnode.h>

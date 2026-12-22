@@ -370,6 +370,7 @@ pool_cache_t ffs_dinode2_cache;
 
 static void ffs_oldfscompat_read(struct fs *, struct ufsmount *, daddr_t);
 static void ffs_oldfscompat_write(struct fs *, struct ufsmount *);
+static void ffs_qmasks(struct fs *);
 static void ffs_ckhash_mount(struct fs *);
 static void ffs_cg_ckhash_start(struct mount *, struct ufsmount *);
 static void ffs_cg_ckhash_stop(struct mount *, struct ufsmount *);
@@ -1139,6 +1140,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 			mp->mnt_iflag &= ~IMNT_DTYPE;
 	}
 	ffs_oldfscompat_read(fs, ump, sblockloc);
+	ffs_qmasks(fs);
 	ffs_ckhash_mount(fs);
 	ffs_unclean(fs);
 	/* The superblock read again may be the first with CK_CYLGRP. */
@@ -1647,6 +1649,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 #endif /* !WAPBL */
 
 	ffs_oldfscompat_read(fs, ump, sblockloc);
+	ffs_qmasks(fs);
 	ffs_ckhash_mount(fs);
 	ffs_unclean(fs);
 	ffs_eaplain(ump, fs);
@@ -1995,6 +1998,20 @@ out:
 		mp->mnt_data = NULL;
 	}
 	return (error);
+}
+
+/*
+ * fs_qbmask and fs_qfmask follow from fs_bmask and fs_fmask.  Do not take
+ * them from the disk: OpenBSD turns the words of these fields round when it
+ * writes a superblock with an old fs_old_inodefmt, and does so for UFS2 too,
+ * where FreeBSD leaves fs_old_inodefmt 0.
+ */
+static void
+ffs_qmasks(struct fs *fs)
+{
+
+	fs->fs_qbmask = ~fs->fs_bmask;
+	fs->fs_qfmask = ~fs->fs_fmask;
 }
 
 /*

@@ -620,6 +620,8 @@ wapbl_log_position(struct mount *mp, struct fs *fs, struct vnode *devvp,
 		error = wapbl_create_infs_log(mp, fs, devvp,
 		                  startp, countp, extradatap);
 		ffs_sync(mp, MNT_WAIT, FSCRED);
+		if (error)
+			return error;
 
 		/* convert to physical block numbers */
 		*startp = dbtob(*startp) / secsize;

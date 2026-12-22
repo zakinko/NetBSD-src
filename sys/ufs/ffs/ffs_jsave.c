@@ -170,8 +170,8 @@ ffs_jsave_oldlog(const struct fs *fs)
 
 /*
  * FreeBSD's FS_NFS4ACLS is our FS_DOWAPBL, kept in fs_jsave_flags.  Give
- * it our FS_NFS4ACLS in core so that its ACLs are not ignored; without
- * extended attributes in our sense ffs_acls() then refuses the mount.
+ * it our FS_NFS4ACLS in core so that its ACLs are not ignored; where we
+ * cannot use its extended attributes ffs_acls() then refuses the mount.
  */
 static void
 ffs_jsave_acls(struct fs *fs)
@@ -369,11 +369,11 @@ ffs_jsave_write(struct fs *fs)
 	if (fs->fs_jsave_magic != FS_JSAVE_MAGIC || ffs_jsave_oldlayout(fs))
 		return;
 	/* Our FS_NFS4ACLS stands for FreeBSD's, as tunefs -a may change. */
-	if (fs->fs_jsave_flags & FS_DOWAPBL) {
-		if ((fs->fs_flags & FS_NFS4ACLS) == 0)
-			fs->fs_jsave_flags &= ~FS_DOWAPBL;
-		fs->fs_flags &= ~FS_NFS4ACLS;
-	}
+	if (fs->fs_flags & FS_NFS4ACLS)
+		fs->fs_jsave_flags |= FS_DOWAPBL;
+	else
+		fs->fs_jsave_flags &= ~FS_DOWAPBL;
+	fs->fs_flags &= ~FS_NFS4ACLS;
 	if (ffs_jsave_haslog(fs)) {
 		fs->fs_jsave_time = fs->fs_time;
 		fs->fs_jsave_clean = fs->fs_clean;

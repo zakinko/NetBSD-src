@@ -249,6 +249,9 @@ main(int argc, char *argv[])
 	/* The journal fields of a file system FreeBSD made, see ffs_jsave.c */
 	if (ffs_jsave_read(&sblock) == FFS_JSAVE_STALE)
 		warnx("FreeBSD has written since the log; it is dropped");
+	/* The kernel uses the extended attributes of FreeBSD's UFS2, too. */
+	if (is_ufs2 && !needswap && sblock.fs_jsave_magic == FS_JSAVE_MAGIC)
+		extattr = 1;
 
 #define CHANGEVAL(old, new, type, suffix) do				\
 	if ((uint32_t)(new) != (uint32_t)-1) {				\

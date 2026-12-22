@@ -416,6 +416,23 @@ ffs_mountroot(void)
 	return (0);
 }
 
+/*
+ * The magic number of UFS2ea keeps extended attributes away from releases
+ * of ours that do not know them.  FreeBSD has had them in UFS2 from the
+ * start, in the same format, and takes no other magic, so use them there
+ * as they are and leave the magic alone.  They are in the byte order of
+ * the machine that wrote them, which we do not convert.
+ */
+static void
+ffs_eaplain(struct ufsmount *ump, const struct fs *fs)
+{
+
+	if (fs->fs_magic == FS_UFS2_MAGIC && !UFS_FSNEEDSWAP(fs) &&
+	    fs->fs_jsave_magic == FS_JSAVE_MAGIC &&
+	    (ump->um_flags & UFS_EA) == 0)
+		ump->um_flags |= UFS_EA | UFS_EAPLAIN;
+}
+
 static int
 ffs_acls(struct mount *mp, int fs_flags)
 {
@@ -1010,9 +1027,10 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	/* Allow converting from UFS2 to UFS2EA but not vice versa. */
 	if (newfs->fs_magic == FS_UFS2EA_MAGIC) {
 		ump->um_flags |= UFS_EA;
+		ump->um_flags &= ~UFS_EAPLAIN;
 		newfs->fs_magic = FS_UFS2_MAGIC;
 	} else {
-		if ((ump->um_flags & UFS_EA) != 0)
+		if ((ump->um_flags & (UFS_EA | UFS_EAPLAIN)) == UFS_EA)
 			return EINVAL;
 	}
 
@@ -1066,6 +1084,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	kmem_free(newfs, fs_sbsize);
 	/* FreeBSD's FS_NFS4ACLS comes out of fs_jsave, see ffs_jsave.c. */
 	if (ffs_jsave_mount(mp, fs) != FFS_JSAVE_NONE) {
+		ffs_eaplain(ump, fs);
 		error = ffs_acls(mp, fs->fs_flags);
 		if (error)
 			return error;
@@ -1599,6 +1618,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 
 	ffs_oldfscompat_read(fs, ump, sblockloc);
 	ffs_ckhash_mount(fs);
+	ffs_eaplain(ump, fs);
 	ump->um_maxfilesize = fs->fs_maxfilesize;
 
 	if (FS_UNKNOWN_FLAGS(fs->fs_flags & ~FS_INTERNAL)) {
@@ -2858,7 +2878,7 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 		bfs->fs_flags |= FS_NEEDSFSCK;
 	}
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);
-	if (mp->um_flags & UFS_EA) {
+	if ((mp->um_flags & (UFS_EA | UFS_EAPLAIN)) == UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);
 		bfs->fs_magic = FS_UFS2EA_MAGIC;
 	}

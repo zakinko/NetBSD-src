@@ -165,6 +165,7 @@ struct ufs_ops {
 #define UFS_QUOTA	0x04	/* filesystem has QUOTA (v1) */
 #define UFS_QUOTA2	0x08	/* filesystem has QUOTA2 */
 #define UFS_EA		0x10	/* UFS2 with extattrs */
+#define UFS_EAPLAIN	0x20	/* UFS_EA, without the magic of UFS2ea */
 
 /*
  * Filesystem types

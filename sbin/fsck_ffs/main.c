@@ -359,6 +359,40 @@ argtoi(int flag, const char *req, const char *str, int base)
 }
 
 /*
+ * We have changed the file system; if it is the root, have the kernel
+ * read it again.
+ */
+static int
+reload_root(void)
+{
+
+	if (hotroot()) {
+		struct statvfs stfs_buf;
+		/*
+		 * We modified the root.  Do a mount update on
+		 * it, unless it is read-write, so we can continue.
+		 */
+		if (statvfs("/", &stfs_buf) == 0) {
+			long flags = stfs_buf.f_flag;
+			struct ufs_args args;
+
+			if (flags & MNT_RDONLY) {
+				args.fspec = 0;
+				flags |= MNT_UPDATE | MNT_RELOAD;
+				if (mount(MOUNT_FFS, "/", flags,
+				    &args, sizeof args) == 0)
+					return FSCK_EXIT_OK;
+			}
+		}
+		if (!preen)
+			pwarn("\n***** REBOOT NOW *****\n");
+		sync();
+		return FSCK_EXIT_ROOT_CHANGED;
+	}
+	return FSCK_EXIT_OK;
+}
+
+/*
  * Check the specified filesystem.
  */
 /* ARGSUSED */
@@ -401,6 +435,8 @@ checkfilesys(const char *filesys, const char *origfs, int child)
 		/* fall through */
 	case -1:
 		return FSCK_EXIT_OK;
+	case -2:
+		return reload_root();
 	}
 	jsave_remove();
 	/*
@@ -572,30 +608,7 @@ checkfilesys(const char *filesys, const char *origfs, int child)
 		pwarn("\n***** FILE SYSTEM WAS MODIFIED *****\n");
 	if (rerun)
 		pwarn("\n***** PLEASE RERUN FSCK *****\n");
-	if (hotroot()) {
-		struct statvfs stfs_buf;
-		/*
-		 * We modified the root.  Do a mount update on
-		 * it, unless it is read-write, so we can continue.
-		 */
-		if (statvfs("/", &stfs_buf) == 0) {
-			long flags = stfs_buf.f_flag;
-			struct ufs_args args;
-
-			if (flags & MNT_RDONLY) {
-				args.fspec = 0;
-				flags |= MNT_UPDATE | MNT_RELOAD;
-				if (mount(MOUNT_FFS, "/", flags,
-				    &args, sizeof args) == 0)
-					return FSCK_EXIT_OK;
-			}
-		}
-		if (!preen)
-			pwarn("\n***** REBOOT NOW *****\n");
-		sync();
-		return FSCK_EXIT_ROOT_CHANGED;
-	}
-	return FSCK_EXIT_OK;
+	return reload_root();
 }
 
 static void

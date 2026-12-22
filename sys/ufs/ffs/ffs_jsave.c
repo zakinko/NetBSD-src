@@ -297,12 +297,15 @@ ffs_jsave_read(struct fs *fs)
 		}
 		fs->fs_clean = fs->fs_jsave_clean;
 		/*
-		 * Only we have written since FreeBSD, which then had
-		 * neither set: FS_NEEDSFSCK is what ffs_sbupdate() sets
-		 * for FreeBSD while we are not clean, and our journal,
-		 * not FreeBSD's, keeps the file system consistent.
+		 * Only we have written since FreeBSD: FS_NEEDSFSCK is
+		 * what ffs_sbupdate() sets for FreeBSD while we are not
+		 * clean, and our journal, not FreeBSD's, keeps the file
+		 * system consistent.  If it was not clean to begin with,
+		 * FS_NEEDSFSCK may be FreeBSD's and stays.
 		 */
-		fs->fs_flags &= ~(FS_DOSOFTDEP | FS_NEEDSFSCK);
+		fs->fs_flags &= ~FS_DOSOFTDEP;
+		if (fs->fs_clean != 0)
+			fs->fs_flags &= ~FS_NEEDSFSCK;
 		ffs_jsave_acls(fs);
 		return FFS_JSAVE_JOURNAL;
 	}

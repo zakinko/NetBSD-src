@@ -110,7 +110,7 @@ setup(const char *dev, const char *origdev)
 	int doskipclean;
 	u_int64_t maxfilesize;
 	struct csum *ccsp;
-	int fd, sujdone = 0;
+	int fd, sujdone = 0, damaged;
 
 	havesb = 0;
 	fswritefd = -1;
@@ -276,8 +276,9 @@ setup(const char *dev, const char *origdev)
 	if (doswap)
 		doskipclean = 0;
 
-	if ((sblock->fs_clean & FS_ISCLEAN) &&
-	    (sblock->fs_flags & FS_NEEDSFSCK) == 0) {
+	/* FreeBSD's flags, before suj_newmtime() below sets one of them. */
+	damaged = (sblock->fs_flags & (FS_UNCLEAN | FS_NEEDSFSCK)) != 0;
+	if ((sblock->fs_clean & FS_ISCLEAN) && !damaged) {
 		if (doskipclean) {
 			if (!quiet)
 				pwarn("%sile system is clean; not checking\n",
@@ -598,7 +599,8 @@ setup(const char *dev, const char *origdev)
 		goto badsblabel;
 	}
 	bufinit();
-	if (sblock->fs_flags & FS_DOSOFTDEP)
+	/* What soft updates promise is not to be relied on if damaged. */
+	if ((sblock->fs_flags & FS_DOSOFTDEP) && !damaged)
 		usedsoftdep = 1;
 	else
 		usedsoftdep = 0;

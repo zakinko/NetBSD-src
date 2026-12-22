@@ -310,7 +310,7 @@ ckfini(int noint)
 	pbp = pdirbp = (struct bufarea *)0;
 	/* -b of an unclean FS_SUJ: the alternate says clean, see setup.c */
 	if (markclean && ((sblock->fs_clean & FS_ISCLEAN) == 0 ||
-	    (sblock->fs_flags & FS_NEEDSFSCK) != 0)) {
+	    (sblock->fs_flags & (FS_UNCLEAN | FS_NEEDSFSCK)) != 0)) {
 		/*
 		 * Mark the file system as clean, and sync the superblock.
 		 */
@@ -320,7 +320,7 @@ ckfini(int noint)
 			markclean = 0;
 		if (markclean) {
 			sblock->fs_clean = FS_ISCLEAN;
-			sblock->fs_flags &= ~FS_NEEDSFSCK;
+			sblock->fs_flags &= ~(FS_UNCLEAN | FS_NEEDSFSCK);
 			sblock->fs_pendingblocks = 0;
 			sblock->fs_pendinginodes = 0;
 			sbdirty();

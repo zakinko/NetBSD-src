@@ -2848,9 +2848,9 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	 * FreeBSD takes any fs_clean but 0 as clean.  With FS_DOSOFTDEP it
 	 * defers the check of what a crash left to the background, and
 	 * then refuses to mount a file system with FS_SUJ that is not
-	 * clean.  FS_NEEDSFSCK makes it check all of it first.  Clearing
-	 * FS_DOSOFTDEP instead would leave it cleared, since fsck does not
-	 * set it again.
+	 * clean.  FS_NEEDSFSCK makes it check all of it first.
+	 * ffs_jsave_write() also clears FS_DOSOFTDEP with FS_SUJ, and
+	 * keeps note of it to set it again when clean.
 	 */
 	ffs_jsave_write(bfs);	/* first, to keep our fs_clean */
 	if ((bfs->fs_flags & FS_SUJ) && (bfs->fs_clean & FS_ISCLEAN) == 0) {

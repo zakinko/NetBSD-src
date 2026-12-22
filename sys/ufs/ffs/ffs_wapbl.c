@@ -586,6 +586,21 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 }
 
 /*
+ * The number of sectors in the log is where FreeBSD has fs_metaspace, and
+ * its ffs_validate_superblock() refuses more than half a cylinder group
+ * there.  That includes its fsck, which has to be able to check what a
+ * crash leaves, so on a file system FreeBSD made keep the log within it.
+ */
+static uint64_t
+wapbl_max_log_count(const struct fs *fs)
+{
+
+	if (fs->fs_jsave_magic != FS_JSAVE_MAGIC)
+		return UINT64_MAX;
+	return fs->fs_fpg / 2;
+}
+
+/*
  * If the superblock doesn't already have a recorded journal location
  * then we allocate the journal in one of two positions:
  *
@@ -661,6 +676,14 @@ wapbl_log_position(struct mount *mp, struct fs *fs, struct vnode *devvp,
 	KDASSERT(secsize != 0);
 	logend = btodb(numsecs * secsize);
 
+	/* Transactions do not fit in a log much smaller than the minimum. */
+	if (wapbl_max_log_count(fs) < UFS_WAPBL_MIN_JOURNAL_SIZE / secsize) {
+		printf("%s: %s: cylinder groups of %d fragments are too small "
+		    "for a log that FreeBSD accepts\n", __func__,
+		    fs->fs_fsmnt, fs->fs_fpg);
+		return ENOSPC;
+	}
+
 	if (dbtob(logend - logstart) >= desired_logsize) {
 		DPRINTF("enough space, use end-of-partition log\n");
 
@@ -674,6 +697,7 @@ wapbl_log_position(struct mount *mp, struct fs *fs, struct vnode *devvp,
 		/* convert to physical block numbers */
 		*startp = dbtob(*startp) / secsize;
 		*countp = dbtob(*countp) / secsize;
+		*countp = MIN(*countp, wapbl_max_log_count(fs));
 
 		fs->fs_journallocs[UFS_WAPBL_EPART_ADDR] = *startp;
 		fs->fs_journallocs[UFS_WAPBL_EPART_COUNT] = *countp;
@@ -852,6 +876,8 @@ wapbl_find_log_start(struct mount *mp, struct vnode *vp, off_t logsize,
 	daddr_t blkno, best_addr, start_addr;
 	daddr_t desired_blks, min_desired_blks;
 	daddr_t freeblks, best_blks;
+	uint64_t numsecs, maxcount;
+	unsigned secsize;
 	int bpcg, cg, error, fixedsize, indir_blks, n, s;
 	const int needswap = UFS_FSNEEDSWAP(fs);
 
@@ -866,6 +892,20 @@ wapbl_find_log_start(struct mount *mp, struct vnode *vp, off_t logsize,
 	} else {
 		fixedsize = 1;
 		DPRINTF("fixed log size = %" PRId64 "\n", logsize);
+	}
+
+	maxcount = wapbl_max_log_count(fs);
+	if (maxcount != UINT64_MAX) {
+		error = getdisksize(devvp, &numsecs, &secsize);
+		if (error)
+			goto bad;
+		if ((uint64_t)logsize / secsize > maxcount) {
+			logsize = maxcount * secsize;
+			if (fixedsize)
+				printf("%s: %s: log size limited to %" PRId64
+				    " bytes for FreeBSD\n", __func__,
+				    fs->fs_fsmnt, logsize);
+		}
 	}
 
 	desired_blks = logsize / fs->fs_bsize;

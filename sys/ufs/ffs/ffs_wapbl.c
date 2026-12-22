@@ -76,6 +76,7 @@ do {									\
 #endif
 
 static int ffs_superblock_layout(struct fs *);
+static int wapbl_check_infs_log(struct fs *, struct vnode *);
 static int wapbl_log_position(struct mount *, struct fs *, struct vnode *,
     daddr_t *, size_t *, size_t *, uint64_t *);
 static int wapbl_create_infs_log(struct mount *, struct fs *, struct vnode *,
@@ -222,6 +223,20 @@ ffs_wapbl_abort_sync_metadata(struct mount *mp, struct wapbl_dealloc *fdealloc)
 	}
 }
 
+/* Clear out all previous knowledge of journal */
+static void
+wapbl_forget_log(struct fs *fs)
+{
+
+	fs->fs_journal_version = 0;
+	fs->fs_journal_location = 0;
+	fs->fs_journal_flags = 0;
+	fs->fs_journallocs[0] = 0;
+	fs->fs_journallocs[1] = 0;
+	fs->fs_journallocs[2] = 0;
+	fs->fs_journallocs[3] = 0;
+}
+
 static int
 wapbl_remove_log(struct mount *mp)
 {
@@ -308,14 +323,7 @@ wapbl_remove_log(struct mount *mp)
 
 
 done:
-	/* Clear out all previous knowledge of journal */
-	fs->fs_journal_version = 0;
-	fs->fs_journal_location = 0;
-	fs->fs_journal_flags = 0;
-	fs->fs_journallocs[0] = 0;
-	fs->fs_journallocs[1] = 0;
-	fs->fs_journallocs[2] = 0;
-	fs->fs_journallocs[3] = 0;
+	wapbl_forget_log(fs);
 	(void) ffs_sbupdate(ump, MNT_WAIT);
 
 	return 0;
@@ -405,6 +413,19 @@ ffs_wapbl_start(struct mount *mp)
 				mp->mnt_flag &= ~MNT_LOG;
 				return EINVAL;
 			}
+
+			/* Forget a log that is gone, and make another. */
+			error = wapbl_check_infs_log(fs, devvp);
+			if (error == EINVAL) {
+				printf("%s: inode %" PRIu64 " is not that of "
+				    "the log, making a new log\n",
+				    fs->fs_fsmnt,
+				    fs->fs_journallocs[UFS_WAPBL_INFS_INO]);
+				wapbl_forget_log(fs);
+				error = 0;
+			}
+			if (error)
+				return error;
 
 			error = wapbl_log_position(mp, fs, devvp, &off,
 			    &count, &blksize, &extradata);
@@ -569,6 +590,14 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 	if (ffs_superblock_layout(fs) < 2)
 		return EINVAL;
 
+	error = wapbl_check_infs_log(fs, devvp);
+	if (error) {
+		printf("%s: not replaying the log, inode %" PRIu64
+		    " is not that of the log; run fsck(8)\n", fs->fs_fsmnt,
+		    fs->fs_journallocs[UFS_WAPBL_INFS_INO]);
+		return error;
+	}
+
 	error = wapbl_log_position(mp, fs, devvp, &off, &count, &blksize,
 	    &extradata);
 
@@ -583,6 +612,35 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 	mp->mnt_wapbl_op = &wapbl_ops;
 
 	return 0;
+}
+
+/*
+ * Check that a log in the file system is still that of the inode that the
+ * superblock names.  A system that does not know the log may have freed
+ * it, OpenBSD's fsck and an rm in lost+found for one, and then its blocks
+ * may be somebody else's data.  EINVAL if it is not.
+ */
+static int
+wapbl_check_infs_log(struct fs *fs, struct vnode *devvp)
+{
+	const uint64_t ino = fs->fs_journallocs[UFS_WAPBL_INFS_INO];
+	struct buf *bp;
+	int error;
+
+	if (fs->fs_journal_version != UFS_WAPBL_VERSION ||
+	    fs->fs_journal_location != UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM)
+		return 0;
+
+	if (ino < UFS_ROOTINO || ino >= (uint64_t)fs->fs_ncg * fs->fs_ipg)
+		return EINVAL;
+	error = bread(devvp, FFS_FSBTODB(fs, ino_to_fsba(fs, ino)),
+	    (int)fs->fs_bsize, 0, &bp);
+	if (error)
+		return error;
+	if (!ffs_infs_log_ok(fs, bp->b_data, UFS_FSNEEDSWAP(fs)))
+		error = EINVAL;
+	brelse(bp, 0);
+	return error;
 }
 
 /*

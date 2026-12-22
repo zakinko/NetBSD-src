@@ -220,6 +220,7 @@ int	ffs_dinode_ckhash_ok(const struct fs *, const struct ufs2_dinode *);
 #define	FFS_JSAVE_STALE		3	/* our journal was dropped, see there */
 #define	FFS_JSAVE_OLDLOG	4	/* with an older kernel's log */
 int	ffs_jsave_read(struct fs *);
+int	ffs_infs_log_ok(const struct fs *, const void *, int);
 void	ffs_jsave_write(struct fs *);
 int	ffs_jsave_journal(const struct fs *);
 int	ffs_jsave_haslog(const struct fs *);

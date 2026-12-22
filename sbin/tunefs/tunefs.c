@@ -731,6 +731,7 @@ getsb(struct fs *fs, const char *file)
 	if ((uint32_t)fs->fs_sbsize > SBLOCKSIZE ||
 	    (uint32_t)fs->fs_sbsize < sizeof(struct fs))
 		errx(5, "%s: bad superblock size", file);
+	ffs_sb_fixflags(fs);
 
 	dev_bsize = fs->fs_fsize / FFS_FSBTODB(fs, 1);
 	sblockloc = sblock_try[i] / dev_bsize;

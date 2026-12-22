@@ -201,6 +201,22 @@ ckhash_around(const void *buf, size_t len, size_t off)
 }
 
 /*
+ * Undo the sign extension that OpenBSD leaves in fs_flags of a UFS1
+ * superblock, just read from disk and in host byte order.  None of the
+ * bits is a flag then: they would say that there are a log and
+ * check-hashes.  FS_INTERNAL is among them, so do this before setting it.
+ */
+void
+ffs_sb_fixflags(struct fs *fs)
+{
+
+	if (fs->fs_magic == FS_UFS1_MAGIC &&
+	    (fs->fs_old_flags & FS_FLAGS_UPDATED) != 0 &&
+	    (fs->fs_flags & FS_OLDSIGN) == FS_OLDSIGN)
+		fs->fs_flags &= ~FS_OLDSIGN;
+}
+
+/*
  * Whether the superblock fs, in host byte order, says that the file
  * system carries check-hashes.  FS_METACKHASH is also FS_DOQUOTA2; it
  * means check-hashes when the quota2 header is absent, as it always is

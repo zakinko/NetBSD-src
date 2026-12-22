@@ -203,6 +203,7 @@ void	ffs_cg_swap(struct cg *, struct cg *, struct fs *);
 
 /* ffs_ckhash.c */
 void	ffs_ckhash_init(void);
+void	ffs_sb_fixflags(struct fs *);
 int	ffs_ckhash_present(const struct fs *);
 uint32_t ffs_sb_ckhash(const void *, size_t);
 uint32_t ffs_cg_ckhash(const void *, size_t);

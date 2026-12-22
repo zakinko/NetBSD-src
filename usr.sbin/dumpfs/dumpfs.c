@@ -269,6 +269,7 @@ fix_superblock(struct fs *fs, uint16_t *opostbl)
 
 	if (needswap)
 		ffs_sb_swap(fs, fs);
+	ffs_sb_fixflags(fs);
 
 	printold = (fs->fs_magic == FS_UFS1_MAGIC &&
 		    (fs->fs_old_flags & FS_FLAGS_UPDATED) == 0);

@@ -1577,7 +1577,10 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 	(void)ffs_jsave_mount(mp, fs);
 
 #ifdef WAPBL
-	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL)) {
+	/* Do not replay into a file system that is refused below. */
+	if ((mp->mnt_wapbl_replay == 0) && (fs->fs_flags & FS_DOWAPBL) &&
+	    ((mp->mnt_flag & MNT_FORCE) != 0 ||
+	     FS_UNKNOWN_FLAGS(fs->fs_flags & ~FS_INTERNAL) == 0)) {
 		error = ffs_wapbl_replay_start(mp, fs, devvp);
 		if (error && (mp->mnt_flag & MNT_FORCE) == 0) {
 			DPRINTF("ffs_wapbl_replay_start returned %d", error);

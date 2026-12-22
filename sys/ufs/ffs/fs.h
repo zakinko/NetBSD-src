@@ -348,7 +348,7 @@ struct fs {
 	uint8_t	 fs_jsave_tag[5];	/* of each field as we wrote it */
 	uint8_t	 fs_jsave_spare[1];
 	uint8_t	 fs_jsave[40];		/* FreeBSD's fields under fs_journal_* */
-	int64_t	 fs_sparecon64[1];	/* reserved for future use */
+	int64_t	 fs_sblockactualloc;	/* FreeBSD: where this copy is, or 0 */
 	int64_t	 fs_sblockloc;		/* byte offset of standard superblock */
 	struct	csum_total fs_cstotal;	/* cylinder summary information */
 	int64_t  fs_time;		/* last time written */

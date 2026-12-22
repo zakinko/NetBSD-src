@@ -48,6 +48,13 @@
  * fs_time we wrote, so that we notice when FreeBSD has written since,
  * and do not replay a journal that is older than what is on disk.
  *
+ * Our writes are not ordered as soft updates would order them, so a file
+ * system with FS_SUJ has FS_DOSOFTDEP clear on disk while it is not clean:
+ * with it, fsck -p of either system would trust the inode maps, which
+ * may be behind, instead of looking at every inode.  fs_jsave_flags says
+ * whether it was set, and it goes back once the file system is clean.
+ * FS_SUJ alone does not tell: FreeBSD's tunefs -n disable leaves it.
+ *
  * NetBSD itself never sets the flags we take as FreeBSD's.
  */
 
@@ -224,10 +231,12 @@ ffs_jsave_read(struct fs *fs)
 		/*
 		 * FreeBSD's fields, written while not clean or with only
 		 * a request for a log in fs_jsave: only the FS_DOSOFTDEP
-		 * that ffs_mount() drops is to be kept.  Soft updates did
-		 * not keep what we wrote in order, so do not take the file
-		 * system as theirs; while it is not clean, FS_NEEDSFSCK is
-		 * ours too (see below).
+		 * that we clear on disk with FS_SUJ is to be kept.  Without
+		 * FS_SUJ the bit on disk is the one that counts, FreeBSD
+		 * may have cleared it since.  Soft updates did not keep
+		 * what we wrote in order, so do not take the file system as
+		 * theirs; while it is not clean, FS_NEEDSFSCK is ours too
+		 * (see below).
 		 */
 		if (fs->fs_jsave_view & FS_JSAVE_REQUEST)
 			memcpy(req, fs->fs_jsave, sizeof(req));
@@ -236,8 +245,9 @@ ffs_jsave_read(struct fs *fs)
 		flags = fs->fs_jsave_flags;
 		ffs_jsave_keep(fs);
 		memcpy(&fs->fs_journal_version, req, sizeof(req));
-		fs->fs_jsave_flags |= flags & FS_DOSOFTDEP;
-		if ((fs->fs_flags & FS_SUJ) == 0) {
+		if (fs->fs_flags & FS_SUJ)
+			fs->fs_jsave_flags |= flags & FS_DOSOFTDEP;
+		else {
 			fs->fs_flags &= ~FS_DOSOFTDEP;
 			if ((fs->fs_clean & FS_ISCLEAN) == 0)
 				fs->fs_flags &= ~FS_NEEDSFSCK;
@@ -267,6 +277,8 @@ ffs_jsave_read(struct fs *fs)
 				fs->fs_jsave_flags =
 				    (fs->fs_jsave_flags & ~FS_DOWAPBL) |
 				    (fs->fs_flags & FS_DOWAPBL);
+			if ((fs->fs_flags & FS_SUJ) == 0)
+				fs->fs_jsave_flags &= ~FS_DOSOFTDEP;
 			fs->fs_jsave_flags |= fs->fs_flags & FS_DOSOFTDEP;
 			memset(&fs->fs_journal_version, 0,
 			    sizeof(fs->fs_jsave));
@@ -282,10 +294,7 @@ ffs_jsave_read(struct fs *fs)
 		 * for FreeBSD while we are not clean, and our journal,
 		 * not FreeBSD's, keeps the file system consistent.
 		 */
-		if (fs->fs_flags & FS_SUJ)
-			fs->fs_flags &= ~FS_NEEDSFSCK;
-		else
-			fs->fs_flags &= ~(FS_DOSOFTDEP | FS_NEEDSFSCK);
+		fs->fs_flags &= ~(FS_DOSOFTDEP | FS_NEEDSFSCK);
 		ffs_jsave_acls(fs);
 		return FFS_JSAVE_JOURNAL;
 	}
@@ -308,6 +317,22 @@ ffs_jsave_read(struct fs *fs)
 	fs->fs_jsave_magic = FS_JSAVE_MAGIC;
 	ffs_jsave_acls(fs);
 	return FFS_JSAVE_FBSD;
+}
+
+/*
+ * FS_DOSOFTDEP on disk while the file system is not clean.  With FS_SUJ it
+ * is clear (see above).  Without FS_SUJ it stays, or FreeBSD's fsck would
+ * leave soft updates off once it has made the file system clean, but
+ * then FreeBSD only checks it in the foreground given FS_NEEDSFSCK.
+ */
+static void
+ffs_jsave_softdep(struct fs *fs)
+{
+
+	if (fs->fs_flags & FS_SUJ)
+		fs->fs_flags &= ~FS_DOSOFTDEP;
+	else if (fs->fs_jsave_flags & FS_DOSOFTDEP)
+		fs->fs_flags |= FS_DOSOFTDEP | FS_NEEDSFSCK;
 }
 
 /* Keep a request for a log, if any, in fs_jsave of a FreeBSD view. */
@@ -349,10 +374,7 @@ ffs_jsave_write(struct fs *fs)
 		    FS_JSAVE_WAPBLBIT : 0;
 		for (i = 0; i < sizeof(fs->fs_jsave_tag); i++)
 			fs->fs_jsave_tag[i] = ffs_jsave_tag(fs, i);
-		/* As below, for FreeBSD started first after a crash. */
-		if ((fs->fs_flags & FS_SUJ) == 0 &&
-		    (fs->fs_jsave_flags & FS_DOSOFTDEP) != 0)
-			fs->fs_flags |= FS_DOSOFTDEP | FS_NEEDSFSCK;
+		ffs_jsave_softdep(fs);
 		return;
 	}
 	/*
@@ -373,18 +395,13 @@ ffs_jsave_write(struct fs *fs)
 	 * ffs_mount() drops FS_DOSOFTDEP without FS_SUJ, after which the
 	 * next ffs_jsave_read() would not know a file system FreeBSD made
 	 * with soft updates alone, so keep our marker and FS_DOSOFTDEP in
-	 * fs_jsave_flags while not clean.  FreeBSD must then check all of
-	 * it, in the foreground, and does so with FS_DOSOFTDEP only given
-	 * FS_NEEDSFSCK too; without FS_DOSOFTDEP its fsck would leave soft
-	 * updates off once it has made the file system clean.
+	 * fs_jsave_flags while not clean.
 	 */
 	if ((fs->fs_clean & FS_ISCLEAN) == 0) {
 		fs->fs_jsave_view = FS_JSAVE_FBSDVIEW;
 		fs->fs_jsave_flags &= FS_DOSOFTDEP;
 		ffs_jsave_putreq(fs, req, reqb);
-		if ((fs->fs_flags & FS_SUJ) == 0 &&
-		    (fs->fs_jsave_flags & FS_DOSOFTDEP) != 0)
-			fs->fs_flags |= FS_DOSOFTDEP | FS_NEEDSFSCK;
+		ffs_jsave_softdep(fs);
 		return;
 	}
 	fs->fs_flags |= fs->fs_jsave_flags & FS_DOSOFTDEP;

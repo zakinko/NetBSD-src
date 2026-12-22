@@ -457,6 +457,13 @@ struct fs {
 #define	FS_NFS4ACLS	0x800	/* file system has NFSv4 ACLs enabled */
 
 /*
+ * OpenBSD takes fs_flags of UFS1 from the signed 8 bits of fs_old_flags,
+ * so with FS_FLAGS_UPDATED in there it writes these to fs_flags, over the
+ * flags that were there (see ffs_sb_fixflags()).
+ */
+#define	FS_OLDSIGN	0xffffff80
+
+/*
  * FS_SUJ is kept, but the journal is neither used nor written.  FreeBSD's
  * fsck trusts the journal while the di_modrev of its inode is the fs_mtime
  * of the superblock, so fs_mtime has to change before anything is written.

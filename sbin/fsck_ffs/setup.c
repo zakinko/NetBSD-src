@@ -1174,6 +1174,7 @@ readsb(int listerr)
 		sblock->fs_magic = FS_UFS2_MAGIC;
 	}
 	is_ufs2 = sblock->fs_magic == FS_UFS2_MAGIC;
+	ffs_sb_fixflags(sblock);
 
 	/* change on-disk magic if asked */
 	cvt_magic(fs);

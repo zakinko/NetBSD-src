@@ -2265,6 +2265,7 @@ main(int argc, char **argv)
 	if ((uint32_t)oldsb->fs_sbsize > SBLOCKSIZE ||
 	    (uint32_t)oldsb->fs_sbsize < sizeof(struct fs))
 		errx(EXIT_FAILURE, "Bad superblock size");
+	ffs_sb_fixflags(oldsb);
 	/* FS_METACKHASH is the bit of FS_DOQUOTA2. */
 	if (ffs_ckhash_present(oldsb)) {
 		ffs_ckhash_init();

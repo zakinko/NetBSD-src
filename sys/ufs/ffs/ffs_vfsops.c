@@ -1030,10 +1030,14 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 #ifdef FFS_EI
 	if (ump->um_flags & UFS_NEEDSWAP) {
 		ffs_sb_swap((struct fs *)bp->b_data, newfs);
+		ffs_sb_fixflags(newfs);
 		newfs->fs_flags |= FS_SWAPPED;
 	} else
 #endif
+	{
+		ffs_sb_fixflags(newfs);
 		newfs->fs_flags &= ~FS_SWAPPED;
+	}
 
 	/* As in ffs_mountfs(), over the bytes as they were read. */
 	sbckbad = ffs_ckhash_present(newfs) &&
@@ -1519,10 +1523,14 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 #ifdef FFS_EI
 		if (needswap) {
 			ffs_sb_swap((struct fs*)bp->b_data, fs);
+			ffs_sb_fixflags(fs);
 			fs->fs_flags |= FS_SWAPPED;
 		} else
 #endif
+		{
+			ffs_sb_fixflags(fs);
 			fs->fs_flags &= ~FS_SWAPPED;
+		}
 
 		/*
 		 * Now that everything is swapped, the superblock is ready to

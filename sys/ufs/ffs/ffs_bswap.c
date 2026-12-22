@@ -145,6 +145,7 @@ ffs_dinode1_swap(struct ufs1_dinode *o, struct ufs1_dinode *n)
 	n->di_gen = bswap32(o->di_gen);
 	n->di_uid = bswap32(o->di_uid);
 	n->di_gid = bswap32(o->di_gid);
+	n->di_modrev = bswap64(o->di_modrev);
 }
 
 void
@@ -169,6 +170,7 @@ ffs_dinode2_swap(struct ufs2_dinode *o, struct ufs2_dinode *n)
 	n->di_kernflags = bswap32(o->di_kernflags);
 	n->di_flags = bswap32(o->di_flags);
 	n->di_extsize = bswap32(o->di_extsize);
+	n->di_modrev = bswap64(o->di_modrev);
 	n->di_dirdepth = bswap32(o->di_dirdepth);
 	memcpy(n->di_extb, o->di_extb, sizeof(n->di_extb));
 	memcpy(n->di_db, o->di_db, sizeof(n->di_db));

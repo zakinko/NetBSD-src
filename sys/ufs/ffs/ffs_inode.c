@@ -836,6 +836,8 @@ ffs_itimes(struct inode *ip, const struct timespec *acc,
 			cre = &now;
 		DIP_ASSIGN(ip, ctime, cre->tv_sec);
 		DIP_ASSIGN(ip, ctimensec, cre->tv_nsec);
+		/* FreeBSD's change attribute; ours is i_modrev, in core. */
+		DIP_ADD(ip, modrev, 1);
 	}
 	if (ip->i_flag & (IN_ACCESS | IN_MODIFY))
 		ip->i_flag |= IN_ACCESSED;

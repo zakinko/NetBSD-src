@@ -185,6 +185,7 @@ struct inode {
 #define	i_ffs1_gid		i_din.ffs1_din->di_gid
 #define	i_ffs1_ib		i_din.ffs1_din->di_ib
 #define	i_ffs1_mode		i_din.ffs1_din->di_mode
+#define	i_ffs1_modrev		i_din.ffs1_din->di_modrev
 #define	i_ffs1_mtime		i_din.ffs1_din->di_mtime
 #define	i_ffs1_mtimensec	i_din.ffs1_din->di_mtimensec
 #define	i_ffs1_nlink		i_din.ffs1_din->di_nlink
@@ -209,6 +210,7 @@ struct inode {
 #define	i_ffs2_gid		i_din.ffs2_din->di_gid
 #define	i_ffs2_ib		i_din.ffs2_din->di_ib
 #define	i_ffs2_mode		i_din.ffs2_din->di_mode
+#define	i_ffs2_modrev		i_din.ffs2_din->di_modrev
 #define	i_ffs2_mtime		i_din.ffs2_din->di_mtime
 #define	i_ffs2_mtimensec	i_din.ffs2_din->di_mtimensec
 #define	i_ffs2_nlink		i_din.ffs2_din->di_nlink

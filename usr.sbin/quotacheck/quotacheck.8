@@ -32,7 +32,7 @@
 .\"
 .\"     @(#)quotacheck.8	8.1 (Berkeley) 6/5/93
 .\"
-.Dd January 5, 2004
+.Dd December 23, 2026
 .Dt QUOTACHECK 8
 .Os
 .Sh NAME
@@ -114,6 +114,10 @@ Specifying both
 and
 .Fl u
 is equivalent to the default.
+.Pp
+Quota files that
+.Fx
+made with 64-bit records are refused and left as they are.
 Parallel passes are run on the filesystems required,
 using the pass numbers in
 .Pa /etc/fstab

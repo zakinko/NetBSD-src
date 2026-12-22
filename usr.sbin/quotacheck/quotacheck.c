@@ -488,6 +488,7 @@ update(const char *fsname, const char *quotafile, int type)
 	static struct fileusage zerofileusage;
 	struct statvfs *fst;
 	int nfst, i;
+	char magic[sizeof(Q_DQHDR64_MAGIC)];
 
 	nfst = getmntinfo(&fst, MNT_WAIT);
 	if (nfst == 0)
@@ -525,6 +526,15 @@ update(const char *fsname, const char *quotafile, int type)
 		(void) fclose(qfo);
 		return (1);
 	}
+	if (fread(magic, sizeof(magic), 1, qfi) == 1 &&
+	    memcmp(magic, Q_DQHDR64_MAGIC, sizeof(magic)) == 0) {
+		warnx("%s is a 64-bit quota file of FreeBSD, not updating it",
+		    quotafile);
+		(void) fclose(qfi);
+		(void) fclose(qfo);
+		return (1);
+	}
+	rewind(qfi);
 	need_seek = 1;
 	for (lastid = highid[type], id = 0; id <= lastid; id = nextid) {
 		if (fread((char *)&dqbuf, sizeof(struct dqblk), 1, qfi) == 0)

@@ -313,6 +313,8 @@ quota1_handle_cmd_quotaon(struct lwp *l, struct ufsmount *ump, int type,
 	struct dquot *dq;
 	int error;
 	struct pathbuf *pb;
+	char magic[sizeof(Q_DQHDR64_MAGIC)];
+	size_t resid;
 
 	if (type < 0 || type >= MAXQUOTAS)
 		return SET_ERROR(EINVAL);
@@ -346,6 +348,19 @@ quota1_handle_cmd_quotaon(struct lwp *l, struct ufsmount *ump, int type,
 	if (vp->v_type != VREG) {
 		(void) vn_close(vp, FREAD|FWRITE, l->l_cred);
 		return SET_ERROR(EACCES);
+	}
+	/* Its records would be taken for ours, and written as such. */
+	error = vn_rdwr(UIO_READ, vp, magic, sizeof(magic), 0, UIO_SYSSPACE,
+	    0, l->l_cred, &resid, NULL);
+	if (error == 0 && resid == 0 &&
+	    memcmp(magic, Q_DQHDR64_MAGIC, sizeof(magic)) == 0) {
+		uprintf("%s: %s is a 64-bit quota file of FreeBSD\n",
+		    mp->mnt_stat.f_mntonname, fname);
+		error = SET_ERROR(EFTYPE);
+	}
+	if (error != 0) {
+		(void) vn_close(vp, FREAD|FWRITE, l->l_cred);
+		return error;
 	}
 	if (*vpp != vp)
 		quota1_handle_cmd_quotaoff(l, ump, type);

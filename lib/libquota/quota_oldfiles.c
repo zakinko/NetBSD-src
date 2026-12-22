@@ -361,6 +361,7 @@ dqblk_putfiles(const struct quotaval *qv, struct dqblk *dq)
 static int
 __quota_oldfiles_open(struct quotahandle *qh, const char *path, int *fd_ret)
 {
+	char magic[sizeof(Q_DQHDR64_MAGIC)];
 	int fd;
 
 	fd = open(path, O_RDWR);
@@ -369,6 +370,14 @@ __quota_oldfiles_open(struct quotahandle *qh, const char *path, int *fd_ret)
 		if (fd < 0) {
 			return -1;
 		}
+	}
+	if (fd >= 0 && pread(fd, magic, sizeof(magic), 0) ==
+	    (ssize_t)sizeof(magic) &&
+	    memcmp(magic, Q_DQHDR64_MAGIC, sizeof(magic)) == 0) {
+		warnx("%s is a 64-bit quota file of FreeBSD", path);
+		close(fd);
+		errno = EFTYPE;
+		return -1;
 	}
 	*fd_ret = fd;
 	return 0;

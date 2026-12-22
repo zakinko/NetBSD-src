@@ -95,6 +95,12 @@ struct dqblk {
 	int32_t	  dqb_itime;		/* time limit for excessive files */
 };
 
+/*
+ * FreeBSD's quota files start with this, terminating NUL included, and
+ * have 64-bit records after a header.  We do not read or write them.
+ */
+#define	Q_DQHDR64_MAGIC	"QUOTA64"
+
 /* quota1_subr.c */
 void dqblk_to_quotavals(const struct dqblk *,
 			struct quotaval *, struct quotaval *);

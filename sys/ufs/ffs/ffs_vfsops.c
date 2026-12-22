@@ -802,6 +802,10 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 #endif
 		}
 
+		/* See ffs_mountfs(). */
+		if ((fs->fs_flags & FS_TRIM) != 0 && fs->fs_ronly == 0 &&
+		    mp->mnt_wapbl == NULL)
+			mp->mnt_flag |= MNT_DISCARD;
 #ifdef WAPBL
 		error = ffs_wapbl_start(mp);
 		if (error) {
@@ -1873,6 +1877,12 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		}
 		sbunclean = true;
 	}
+	/*
+	 * FS_TRIM is FreeBSD's tunefs -t, and asks for what we do with
+	 * -o discard.  Without a log only: ffs_wapbl_start() turns it off.
+	 */
+	if (!ronly && (fs->fs_flags & FS_TRIM) != 0)
+		mp->mnt_flag |= MNT_DISCARD;
 #ifdef WAPBL
 	if (!ronly) {
 		KDASSERT(fs->fs_ronly == 0);

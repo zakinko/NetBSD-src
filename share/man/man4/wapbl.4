@@ -204,3 +204,32 @@ The error path for log allocation failures could result in a
 issue, requiring an
 .Xr fsck 8
 to fix.
+.Pp
+A UFS2 or updated UFS1 file system made by
+.Fx
+can be used with
+.Nm ,
+and goes back to
+.Fx
+once it has been unmounted.
+Its log is kept within what
+.Fx
+accepts there, and may be smaller than what
+.Xr tunefs 8
+was asked for.
+If the system stops while such a file system is mounted, let
+.Nx
+replay the log before
+.Fx
+uses it:
+.Fx
+does not know the log and has to check the whole file system.
+A write by
+.Fx
+is told from ours by the time in the super block, which counts
+seconds; a write in the very second of our last one goes unnoticed,
+and the log would then be replayed over it.
+.Pp
+File systems with the MAC multilabel or gjournal flags of
+.Fx
+are not mounted.

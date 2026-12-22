@@ -480,7 +480,7 @@ struct fs {
 
 /* File system flags that are ok for NetBSD if set in fs_flags */
 #define	FS_KNOWN_FLAGS	(FS_DOSOFTDEP | FS_SUJ | FS_DOWAPBL | FS_DOQUOTA2 | \
-	FS_POSIX1EACLS | FS_NFS4ACLS)
+	FS_POSIX1EACLS | FS_NFS4ACLS | FS_TRIM)
 #define	FS_UNKNOWN_FLAGS(flags)						\
 	((flags) & ~(FS_KNOWN_FLAGS | ((flags) & FS_SUJ ? FS_NEEDSFSCK : 0)))
 

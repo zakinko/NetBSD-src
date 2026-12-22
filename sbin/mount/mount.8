@@ -29,7 +29,7 @@
 .\"
 .\"     @(#)mount.8	8.8 (Berkeley) 6/16/94
 .\"
-.Dd August 26, 2026
+.Dd December 23, 2026
 .Dt MOUNT 8
 .Os
 .Sh NAME
@@ -218,6 +218,9 @@ If
 option is also used,
 .Cm discard
 is automatically disabled.
+An FFS filesystem on which
+.Fx
+has set the TRIM flag is mounted as if this option was given.
 .It Cm extattr
 Enable extended attributes, if the filesystem supports them and
 does not enable them by default.

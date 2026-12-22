@@ -462,7 +462,7 @@ struct fs {
  * of the superblock, so fs_mtime has to change before anything is written.
  * While such a file system is mounted for writing, FS_NEEDSFSCK is set on
  * disk, so that FreeBSD checks all of it, and in the foreground, after a
- * crash.
+ * crash, and FS_DOSOFTDEP is clear (see ffs_jsave.c).
  */
 
 /*

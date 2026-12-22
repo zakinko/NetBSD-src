@@ -89,6 +89,8 @@ pass1(void)
 	struct inostat *info;
 	uint8_t *cp;
 
+	extattr_cleanup();
+
 	/*
 	 * Set file system reserved blocks in used block map.
 	 */
@@ -447,6 +449,7 @@ checkinode(ino_t inumber, struct inodesc *idesc)
 		pfatal("NON-ZERO EXTATTR FIELDS I=%llu",
 		    (unsigned long long)inumber);
 		if (!reply("CLEAR EXTATTR FIELDS AND SET PERMS TO 0")) {
+			extattr_unclaimed(inumber);
 			markclean = 0;
 			return;
 		}
@@ -628,6 +631,7 @@ extattr_check(void)
 		if (preen)
 			printf(" (CLEARED)\n");
 		else if (reply("CLEAR EXTATTR FIELDS") == 0) {
+			extattr_unclaimed(ed->ed_ino);
 			markclean = 0;
 			continue;
 		}

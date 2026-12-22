@@ -564,6 +564,78 @@ inocleanup(void)
 	inphead = inpsort = NULL;
 }
 
+/*
+ * Inodes whose extended attribute fields pass 1 left in place without
+ * claiming the blocks they name, because the operator declined to
+ * clear them.  Those blocks may belong to another file.
+ */
+static ino_t *eaunclaimed;
+static size_t neaunclaimed, maxeaunclaimed;
+
+void
+extattr_unclaimed(ino_t inumber)
+{
+
+	if (neaunclaimed == maxeaunclaimed) {
+		maxeaunclaimed = maxeaunclaimed ? 2 * maxeaunclaimed : 16;
+		eaunclaimed = realloc(eaunclaimed,
+		    maxeaunclaimed * sizeof(*eaunclaimed));
+		if (eaunclaimed == NULL)
+			errexit("cannot increase extattr list");
+	}
+	eaunclaimed[neaunclaimed++] = inumber;
+}
+
+void
+extattr_cleanup(void)
+{
+
+	free(eaunclaimed);
+	eaunclaimed = NULL;
+	neaunclaimed = maxeaunclaimed = 0;
+}
+
+/*
+ * Give id_func the extended attribute blocks of an inode that is about
+ * to be cleared.  ckinode() walks di_db and di_ib only, so these blocks,
+ * which pass 1 put in the block map, used to stay allocated with no
+ * inode to own them.
+ */
+static void
+ckextattr(union dinode *dp, struct inodesc *idesc)
+{
+	daddr_t blk[UFS_NXADDR];
+	uint32_t extsize;
+	daddr_t ndb;
+	size_t i;
+	int j, offset;
+
+	if (!is_ufs2)
+		return;
+	extsize = iswap32((uint32_t)dp->dp2.di_extsize);
+	if (extsize == 0)
+		return;
+	for (i = 0; i < neaunclaimed; i++)
+		if (eaunclaimed[i] == idesc->id_number)
+			return;
+	for (j = 0; j < UFS_NXADDR; j++)
+		blk[j] = (daddr_t)iswap64((uint64_t)dp->dp2.di_extb[j]);
+	ndb = howmany(extsize, (uint32_t)sblock->fs_bsize);
+	for (j = 0; j < UFS_NXADDR; j++) {
+		if (--ndb == 0 &&
+		    (offset = ffs_blkoff(sblock, extsize)) != 0)
+			idesc->id_numfrags = ffs_numfrags(sblock,
+			    ffs_fragroundup(sblock, offset));
+		else
+			idesc->id_numfrags = sblock->fs_frag;
+		if (blk[j] == 0)
+			continue;
+		idesc->id_blkno = blk[j];
+		if ((*idesc->id_func)(idesc) & STOP)
+			break;
+	}
+}
+
 void
 inodirty(void)
 {
@@ -594,6 +666,7 @@ clri(struct inodesc *idesc, const char *type, int flag)
 			update_uquot(idesc->id_number,
 			    idesc->id_uid, idesc->id_gid, 0, -1);
 		(void)ckinode(dp, idesc);
+		ckextattr(dp, idesc);
 		clearinode(dp);
 		inoinfo(idesc->id_number)->ino_state = USTATE;
 		inodirty();
@@ -852,6 +925,7 @@ freeino(ino_t ino)
 	else
 		idesc.id_type = ADDR;
 	(void)ckinode(dp, &idesc);
+	ckextattr(dp, &idesc);
 	clearinode(dp);
 	inodirty();
 	inoinfo(ino)->ino_state = USTATE;

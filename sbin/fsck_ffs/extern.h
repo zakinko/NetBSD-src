@@ -47,6 +47,8 @@ union		dinode * getnextinode(ino_t);
 void		direrror(ino_t, const char *);
 int		dirscan(struct inodesc *);
 int		dofix(struct inodesc *, const char *);
+void		extattr_cleanup(void);
+void		extattr_unclaimed(ino_t);
 void		fileerror(ino_t, ino_t, const char *);
 int		findino(struct inodesc *);
 int		findname(struct inodesc *);

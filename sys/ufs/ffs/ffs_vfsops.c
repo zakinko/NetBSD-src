@@ -433,6 +433,20 @@ ffs_eaplain(struct ufsmount *ump, const struct fs *fs)
 		ump->um_flags |= UFS_EA | UFS_EAPLAIN;
 }
 
+/*
+ * FreeBSD sets FS_UNCLEAN when it mounts a file system that is not clean,
+ * and FS_NEEDSFSCK when it finds one to be damaged.  Only fsck clears
+ * them, and until then the file system is not clean, whatever fs_clean
+ * says: do not make it so at unmount.
+ */
+static void
+ffs_unclean(struct fs *fs)
+{
+
+	if (fs->fs_flags & (FS_UNCLEAN | FS_NEEDSFSCK))
+		fs->fs_clean = 0;
+}
+
 static int
 ffs_acls(struct mount *mp, int fs_flags)
 {
@@ -1122,6 +1136,7 @@ ffs_reload(struct mount *mp, kauth_cred_t cred, struct lwp *l)
 	}
 	ffs_oldfscompat_read(fs, ump, sblockloc);
 	ffs_ckhash_mount(fs);
+	ffs_unclean(fs);
 	/* The superblock read again may be the first with CK_CYLGRP. */
 	ffs_cg_ckhash_start(mp, ump);
 
@@ -1622,6 +1637,7 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 
 	ffs_oldfscompat_read(fs, ump, sblockloc);
 	ffs_ckhash_mount(fs);
+	ffs_unclean(fs);
 	ffs_eaplain(ump, fs);
 	ump->um_maxfilesize = fs->fs_maxfilesize;
 

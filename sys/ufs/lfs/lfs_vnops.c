@@ -709,14 +709,14 @@ lfs_symlink(void *v)
 		    NULL);
 	}
 
+	/* lfs_makeinode() marked it. */
+	UNMARK_VNODE(*vpp);
 	VOP_UNLOCK(*vpp);
 	if (error)
 		vrele(*vpp);
 
 out:
 	UNMARK_VNODE(dvp);
-	/* XXX: is it even possible for the symlink to get MARK'd? */
-	UNMARK_VNODE(*vpp);
 	if (error) {
 		*vpp = NULL;
 	}
@@ -769,7 +769,8 @@ lfs_mknod(void *v)
 
 	/* Either way we're done with the dirop at this point */
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
+	if (error == 0)
+		UNMARK_VNODE(*vpp);
 	lfs_unset_dirop(fs, dvp, "mknod");
 
 	if (error) {
@@ -853,8 +854,10 @@ lfs_create(void *v)
 out:
 
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
-	if (error) {
+	if (error == 0) {
+		UNMARK_VNODE(*vpp);
+	} else {
+		/* There was no vnode, or it is unmarked and released. */
 		*vpp = NULL;
 	}
 	lfs_unset_dirop(fs, dvp, "create");
@@ -1018,8 +1021,10 @@ lfs_mkdir(void *v)
 
 out:
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
-	if (error) {
+	if (error == 0) {
+		UNMARK_VNODE(*vpp);
+	} else {
+		/* There was no vnode, or it is unmarked and released. */
 		*vpp = NULL;
 	}
 	lfs_unset_dirop(fs, dvp, "mkdir");

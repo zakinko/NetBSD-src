@@ -354,7 +354,11 @@ struct fs {
 	u_int32_t fs_avgfilesize;	/* expected average file size */
 	u_int32_t fs_avgfpdir;		/* expected # of files per directory */
 	int32_t	 fs_save_cgsize;	/* save real cg size to use fs_bsize */
-	int32_t	 fs_sparecon32[26];	/* reserved for future constants */
+	int32_t	 fs_sparecon32[20];	/* reserved for future constants */
+	int32_t	 fs_journal_old_time;	/* fs_old_time, fs_clean and ... */
+	uint32_t fs_journal_clean;	/* ... fs_time as last written ... */
+	int64_t	 fs_journal_time;	/* ... with a log */
+	int32_t	 fs_spare3[2];		/* reserved for future constants */
 	uint32_t fs_flags;		/* see FS_ flags below */
 /* back to stuff that has been around a while (again) */
 	int32_t	 fs_contigsumsize;	/* size of cluster summary array */
@@ -392,6 +396,19 @@ struct fs {
     (((fs)->fs_old_postblformat == FS_42POSTBLFMT) \
     ? ((uint8_t *)(&(fs)->fs_magic+1)) \
     : ((uint8_t *)((uint8_t *)(fs) + (fs)->fs_old_rotbloff)))
+
+/*
+ * A system that does not know the log keeps FS_DOWAPBL, but changes fs_clean
+ * or fs_time when it writes.  Linux, and those that only know the superblock
+ * of UFS1, have the time in fs_old_time, which we leave alone.  The log is
+ * then older than the file system and must not be replayed.  A log without
+ * WAPBL_WC_SBCOPY is from a NetBSD that did not write the copy, there is
+ * nothing to compare with then.
+ */
+#define	FS_JOURNAL_STALE(fs) \
+    ((fs)->fs_journal_clean != (fs)->fs_clean || \
+     (fs)->fs_journal_time != (fs)->fs_time || \
+     (fs)->fs_journal_old_time != (fs)->fs_old_time)
 
 /*
  * File system identification

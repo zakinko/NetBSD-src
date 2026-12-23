@@ -57,6 +57,7 @@ __KERNEL_RCSID(0, "$NetBSD: wapbl.c,v 1.6 2022/07/25 05:15:08 dholland Exp $");
 #include <ufs/ffs/ffs_extern.h>
 
 #include <sys/wapbl.h>
+#include <sys/wapbl_replay.h>
 
 #include "fsck.h"
 #include "fsutil.h"
@@ -227,6 +228,18 @@ check_wapbl(void)
 					pwarn("CLEARING EXISTING JOURNAL\n");
 					sblock->fs_flags &= ~FS_DOWAPBL;
 					sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
+					sbdirty();
+					ret = FSCK_EXIT_CHECK_FAILED;
+				} else if ((wapbl_replay->wr_flags &
+				    WAPBL_WC_SBCOPY) &&
+				    FS_JOURNAL_STALE(sblock)) {
+					/* Not pfatal(), -p can check it all */
+					pwarn("WRITTEN BY ANOTHER SYSTEM AFTER "
+					    "THE JOURNAL; CLEARING JOURNAL\n");
+					cleanup_wapbl();
+					sblock->fs_flags &= ~FS_DOWAPBL;
+					sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
+					sblock->fs_clean = 0;
 					sbdirty();
 					ret = FSCK_EXIT_CHECK_FAILED;
 				}

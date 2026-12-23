@@ -248,9 +248,11 @@ rewrite_block(struct lfs *fs, struct vnode *vp, daddr_t lbn, daddr_t offset, siz
 		return ESTALE;
 	
 	/*
-	 * It is (was recently) here.  Read the block.
+	 * It is (was recently) here.  Read the block, which may have
+	 * grown or shrunk in memory since it was written: then the buffer
+	 * is locked, and bread() must not ask for another size.
 	 */
-	//size = lfs_blksize(fs, VTOI(vp), lbn);
+	size = lfs_blksize(fs, VTOI(vp), lbn);
 	error = bread(vp, lbn, size, 0, &bp);
 	if (error)
 		return error;

@@ -49,6 +49,7 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_wapbl.c,v 1.50 2024/12/30 09:03:07 hannken Exp $
 #include <sys/errno.h>
 #include <sys/kauth.h>
 #include <sys/wapbl.h>
+#include <sys/wapbl_replay.h>
 
 #include <ufs/ufs/inode.h>
 #include <ufs/ufs/quota.h>
@@ -357,6 +358,21 @@ ffs_wapbl_start(struct mount *mp)
 				mp->mnt_flag |= saveflag;
 			}
 
+			/*
+			 * The log we start now says that the superblock has
+			 * fs_journal_time, but the one that we replayed may
+			 * be from a kernel that did not set it.  If mount -f
+			 * did not replay the log, FS_DOWAPBL is set again
+			 * below, when ours is on the disk.
+			 */
+			if (mp->mnt_wapbl_replay == NULL)
+				fs->fs_flags &= ~FS_DOWAPBL;
+			else if (fs->fs_flags & FS_DOWAPBL) {
+				error = ffs_sbupdate(ump, MNT_WAIT);
+				if (error)
+					return error;
+			}
+
 			error = wapbl_start(&mp->mnt_wapbl, mp, devvp, off,
 			    count, blksize, mp->mnt_wapbl_replay,
 			    ffs_wapbl_sync_metadata,
@@ -492,6 +508,7 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 	size_t count;
 	size_t blksize;
 	uint64_t extradata;
+	bool copied;
 
 	/*
 	 * WAPBL needs UFS2 format super block, if we got here with a
@@ -508,6 +525,28 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 
 	error = wapbl_replay_start(&mp->mnt_wapbl_replay, devvp, off,
 		count, blksize);
+
+	/*
+	 * FreeBSD also writes over fs_journallocs in UFS1, then there is no
+	 * header to ask.
+	 */
+	if (error)
+		copied = fs->fs_journal_time != 0;
+	else
+		copied = mp->mnt_wapbl_replay->wr_flags & WAPBL_WC_SBCOPY;
+	if (copied && FS_JOURNAL_STALE(fs)) {
+		printf("%s: written by another system after the log; "
+		    "not replaying it, please fsck(8)\n",
+		    mp->mnt_stat.f_mntonname);
+		if (!error) {
+			wapbl_replay_stop(mp->mnt_wapbl_replay);
+			wapbl_replay_free(mp->mnt_wapbl_replay);
+			mp->mnt_wapbl_replay = NULL;
+		}
+		/* Not even if that system set it, it did not see the log. */
+		fs->fs_clean = 0;
+		return EFTYPE;
+	}
 	if (error)
 		return error;
 

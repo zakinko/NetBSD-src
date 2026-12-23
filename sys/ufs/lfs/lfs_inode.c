@@ -922,6 +922,16 @@ restart:
 		}
 		mutex_exit(bp->b_objlock);
 		LFS_UNLOCK_BUF(bp);
+		if (LFS_IS_MALLOC_BUF(bp)) {
+			/*
+			 * From lfs_markv().  It was never in the buffer
+			 * cache, so it must not be released to it.
+			 */
+			mutex_exit(&bufcache_lock);
+			lfs_freebuf(fs, bp);
+			mutex_enter(&bufcache_lock);
+			goto restart;
+		}
 		brelsel(bp, BC_INVAL | BC_VFLUSH);
 	}
 exit:

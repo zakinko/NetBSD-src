@@ -305,7 +305,8 @@ ckfini(int noint)
 	if (bufhead.b_size != cnt)
 		errexit("Panic: lost %d buffers", bufhead.b_size - cnt);
 	pbp = pdirbp = (struct bufarea *)0;
-	if (markclean && (sblock->fs_clean & FS_ISCLEAN) == 0) {
+	if (markclean && ((sblock->fs_clean & FS_ISCLEAN) == 0 ||
+	    (sblock->fs_flags & FS_UNCLEAN) != 0)) {
 		/*
 		 * Mark the file system as clean, and sync the superblock.
 		 */
@@ -315,6 +316,7 @@ ckfini(int noint)
 			markclean = 0;
 		if (markclean) {
 			sblock->fs_clean = FS_ISCLEAN;
+			sblock->fs_flags &= ~FS_UNCLEAN;
 			sblock->fs_pendingblocks = 0;
 			sblock->fs_pendinginodes = 0;
 			sbdirty();

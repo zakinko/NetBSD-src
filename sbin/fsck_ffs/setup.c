@@ -888,7 +888,13 @@ jsave_lost_remove(void)
 	union dinode *dp;
 	ino_t lf;
 
-	if (jsave == FFS_JSAVE_NONE || fswritefd == -1)
+	/*
+	 * With -B, pass 1 has yet to convert the inodes.  ginode() would
+	 * keep a block of them in the old byte order, and the next change
+	 * to one of its inodes would write that over the converted block.
+	 * A later full check does this.
+	 */
+	if (jsave == FFS_JSAVE_NONE || fswritefd == -1 || doswap)
 		return;
 
 	memset(&idesc, 0, sizeof(idesc));
@@ -949,7 +955,8 @@ jsave_remove(void)
 	sbdirty();
 	flush(fswritefd, &sblk);
 
-	if (ino >= UFS_ROOTINO && ino < maxino) {
+	/* Not yet converted with -B; pass 4 clears it, without a name. */
+	if (ino >= UFS_ROOTINO && ino < maxino && !doswap) {
 		dp = ginode(ino);
 		if ((iswap32(DIP(dp, flags)) & SF_LOG) != 0) {
 			clearinode(dp);

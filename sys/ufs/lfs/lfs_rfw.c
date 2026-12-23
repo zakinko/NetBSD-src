@@ -796,7 +796,7 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			if (flags & CKSEG_CKSUM) {
 				/* Read in the head and add to the buffer */
 				error = bread(devvp, LFS_FSBTODB(fs, offset),
-					lfs_sb_getbsize(fs), 0, &dbp);
+					lfs_sb_getibsize(fs), 0, &dbp);
 				if (error) {
 					offset = -1;
 					goto err;

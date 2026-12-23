@@ -57,6 +57,7 @@ __KERNEL_RCSID(0, "$NetBSD: wapbl.c,v 1.6 2022/07/25 05:15:08 dholland Exp $");
 #include <ufs/ffs/ffs_extern.h>
 
 #include <sys/wapbl.h>
+#include <sys/wapbl_replay.h>
 
 #include "fsck.h"
 #include "fsutil.h"
@@ -165,6 +166,7 @@ check_wapbl(void)
 	uint64_t addr = 0, count = 0, blksize = 0;
 	int error;
 	int ret = 0;
+	bool copied;
 	if (debug)
 		wapbl_debug_print = WAPBL_PRINT_ERROR | WAPBL_PRINT_REPLAY;
 	if (debug > 1)
@@ -218,7 +220,26 @@ check_wapbl(void)
 			if (sblock->fs_flags & FS_DOWAPBL) {
 				error = wapbl_replay_start(
 				    &wapbl_replay, 0, addr, count, blksize);
-				if (error) {
+				/*
+				 * If FreeBSD wrote over fs_journallocs in
+				 * UFS1, there is no header to ask.
+				 */
+				if (error)
+					copied = sblock->fs_journal_time != 0;
+				else
+					copied = wapbl_replay->wr_flags &
+					    WAPBL_WC_SBCOPY;
+				if (copied && FS_JOURNAL_STALE(sblock)) {
+					/* Not pfatal(), -p can check it all */
+					pwarn("WRITTEN BY ANOTHER SYSTEM AFTER "
+					    "THE JOURNAL; CLEARING JOURNAL\n");
+					cleanup_wapbl();
+					sblock->fs_flags &= ~FS_DOWAPBL;
+					sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
+					sblock->fs_clean = 0;
+					sbdirty();
+					ret = FSCK_EXIT_CHECK_FAILED;
+				} else if (error) {
 					pfatal(
 					   "UNABLE TO READ JOURNAL FOR REPLAY");
 					if (reply("CONTINUE") == 0) {

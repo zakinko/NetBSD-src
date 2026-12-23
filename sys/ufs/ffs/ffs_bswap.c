@@ -97,7 +97,11 @@ ffs_sb_swap(const struct fs *o, struct fs *n)
 		n->fs_snapinum[i] = bswap32(o->fs_snapinum[i]);
 	n->fs_avgfilesize = bswap32(o->fs_avgfilesize);
 	n->fs_avgfpdir = bswap32(o->fs_avgfpdir);
-	/* fs_sparecon[28] - ignore for now */
+	/* fs_sparecon32[20] - ignore for now */
+	n->fs_journal_old_time = bswap32(o->fs_journal_old_time);
+	n->fs_journal_clean = bswap32(o->fs_journal_clean);
+	n->fs_journal_time = bswap64(o->fs_journal_time);
+	/* fs_spare3[2] - ignore for now */
 	n->fs_flags = bswap32(o->fs_flags);
 	n->fs_contigsumsize = bswap32(o->fs_contigsumsize);
 	n->fs_maxsymlinklen = bswap32(o->fs_maxsymlinklen);

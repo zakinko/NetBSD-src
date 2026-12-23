@@ -2457,6 +2457,14 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	bfs = (struct fs *)bp->b_data;
 
 	bfs->fs_flags &= ~FS_INTERNAL;
+	/*
+	 * FS_WASCLEAN is for the unmount, which has it in core.  The mount
+	 * of other systems takes anything but 0 as clean.  With a log it has
+	 * to be on disk, or a replay would leave the file system unclean.
+	 */
+	if ((bfs->fs_clean & FS_ISCLEAN) == 0 &&
+	    (bfs->fs_flags & FS_DOWAPBL) == 0)
+		bfs->fs_clean = 0;
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);
 	if (mp->um_flags & UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);

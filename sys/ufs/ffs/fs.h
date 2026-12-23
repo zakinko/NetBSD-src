@@ -410,7 +410,7 @@ struct fs {
  * File system clean flags
  */
 #define	FS_ISCLEAN	0x01
-#define	FS_WASCLEAN	0x02
+#define	FS_WASCLEAN	0x02	/* clean when mounted, see ffs_sbupdate() */
 
 /*
  * Preference for optimization.

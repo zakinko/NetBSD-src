@@ -2153,7 +2153,7 @@ lfs_gop_write(struct vnode *vp, struct vm_page **pgs, int npages,
 		 * Discover how much we can really pack into this buffer.
 		 */
 		/* If no room in the current segment, finish it up */
-		if (sp->sum_bytes_left < sizeof(int32_t) ||
+		if (sp->sum_bytes_left < LFS_BLKPTRSIZE(fs) ||
 		    sp->seg_bytes_left < (1 << lfs_sb_getbshift(fs))) {
 			int vers;
 
@@ -2167,7 +2167,7 @@ lfs_gop_write(struct vnode *vp, struct vm_page **pgs, int npages,
 		/* Check both for space in segment and space in segsum */
 		iobytes = MIN(iobytes, (sp->seg_bytes_left >> fs_bshift)
 					<< fs_bshift);
-		iobytes = MIN(iobytes, (sp->sum_bytes_left / sizeof(int32_t))
+		iobytes = MIN(iobytes, (sp->sum_bytes_left / LFS_BLKPTRSIZE(fs))
 				       << fs_bshift);
 		KASSERT(iobytes > 0);
 

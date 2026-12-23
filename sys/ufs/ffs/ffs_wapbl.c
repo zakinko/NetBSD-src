@@ -357,6 +357,17 @@ ffs_wapbl_start(struct mount *mp)
 				mp->mnt_flag |= saveflag;
 			}
 
+			/*
+			 * The log we start now says that the superblock has
+			 * fs_journal_time, but the one that we replayed may
+			 * be from a kernel that did not set it.
+			 */
+			if (fs->fs_flags & FS_DOWAPBL) {
+				error = ffs_sbupdate(ump, MNT_WAIT);
+				if (error)
+					return error;
+			}
+
 			error = wapbl_start(&mp->mnt_wapbl, mp, devvp, off,
 			    count, blksize, mp->mnt_wapbl_replay,
 			    ffs_wapbl_sync_metadata,
@@ -507,6 +518,19 @@ ffs_wapbl_replay_start(struct mount *mp, struct fs *fs, struct vnode *devvp)
 		count, blksize);
 	if (error)
 		return error;
+
+	if ((mp->mnt_wapbl_replay->wr_flags & WAPBL_WC_SBCOPY) &&
+	    FS_JOURNAL_STALE(fs)) {
+		printf("%s: written by another system after the log; "
+		    "not replaying it, please fsck(8)\n",
+		    mp->mnt_stat.f_mntonname);
+		wapbl_replay_stop(mp->mnt_wapbl_replay);
+		wapbl_replay_free(mp->mnt_wapbl_replay);
+		mp->mnt_wapbl_replay = NULL;
+		/* Not even if that system set it, it did not see the log. */
+		fs->fs_clean = 0;
+		return EFTYPE;
+	}
 
 	mp->mnt_wapbl_op = &wapbl_ops;
 

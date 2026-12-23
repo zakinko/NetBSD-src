@@ -229,6 +229,18 @@ check_wapbl(void)
 					sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
 					sbdirty();
 					ret = FSCK_EXIT_CHECK_FAILED;
+				} else if ((wapbl_replay->wr_flags &
+				    WAPBL_WC_SBCOPY) &&
+				    FS_JOURNAL_STALE(sblock)) {
+					/* Not pfatal(), -p can check it all */
+					pwarn("WRITTEN BY ANOTHER SYSTEM AFTER "
+					    "THE JOURNAL; CLEARING JOURNAL\n");
+					cleanup_wapbl();
+					sblock->fs_flags &= ~FS_DOWAPBL;
+					sblock->fs_journal_flags = UFS_WAPBL_FLAGS_CLEAR_LOG;
+					sblock->fs_clean = 0;
+					sbdirty();
+					ret = FSCK_EXIT_CHECK_FAILED;
 				}
 			}
 		}

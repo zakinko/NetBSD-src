@@ -315,6 +315,7 @@ ckfini(int noint)
 			markclean = 0;
 		if (markclean) {
 			sblock->fs_clean = FS_ISCLEAN;
+			sblock->fs_flags &= ~FS_UNCLEAN;
 			sblock->fs_pendingblocks = 0;
 			sblock->fs_pendinginodes = 0;
 			sbdirty();

@@ -427,7 +427,7 @@ struct fs {
  * owners.  FS_NFS4ACLS indicates that NFSv4 ACLs are administratively
  * enabled.  This flag is mutually exclusive with FS_POSIX1EACLS.
  */
-#define	FS_UNCLEAN	0x001	/* file system not clean at mount (unused) */
+#define	FS_UNCLEAN	0x001	/* file system not clean at mount (FBSD) */
 #define	FS_DOSOFTDEP	0x002	/* file system using soft dependencies */
 #define	FS_NEEDSFSCK	0x004	/* needs sync fsck (FreeBSD compat, unused) */
 #define	FS_SUJ		0x008	/* file system using journaled softupdates */
@@ -444,8 +444,8 @@ struct fs {
 #define	FS_NFS4ACLS	0x800	/* file system has NFSv4 ACLs enabled */
 
 /* File system flags that are ok for NetBSD if set in fs_flags */
-#define	FS_KNOWN_FLAGS	(FS_DOSOFTDEP | FS_DOWAPBL | FS_DOQUOTA2 | \
-	FS_POSIX1EACLS | FS_NFS4ACLS)
+#define	FS_KNOWN_FLAGS	(FS_UNCLEAN | FS_DOSOFTDEP | FS_DOWAPBL | \
+	FS_DOQUOTA2 | FS_POSIX1EACLS | FS_NFS4ACLS)
 
 /*
  * File system internal flags, also in fs_flags.

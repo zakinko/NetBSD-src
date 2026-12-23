@@ -2935,6 +2935,15 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 		bfs->fs_clean = 0;
 		bfs->fs_flags |= FS_NEEDSFSCK;
 	}
+	/*
+	 * FS_WASCLEAN is only to know at unmount.  Other systems take it
+	 * as clean and would mount a file system that needs fsck, write to
+	 * it, and set FS_ISCLEAN.  With a log it has to stay, or a replay
+	 * would leave the file system unclean.
+	 */
+	if ((bfs->fs_clean & FS_ISCLEAN) == 0 &&
+	    (bfs->fs_flags & FS_DOWAPBL) == 0)
+		bfs->fs_clean = 0;
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);
 	if ((mp->um_flags & (UFS_EA | UFS_EAPLAIN)) == UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);

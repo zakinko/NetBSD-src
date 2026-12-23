@@ -2459,6 +2459,10 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	mutex_exit(&mp->um_lock);
 
 	bfs = (struct fs *)bp->b_data;
+	if (bfs->fs_flags & FS_DOWAPBL) {
+		bfs->fs_journal_clean = bfs->fs_clean;
+		bfs->fs_journal_time = bfs->fs_time;
+	}
 
 	bfs->fs_flags &= ~FS_INTERNAL;
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);

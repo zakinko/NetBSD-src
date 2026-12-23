@@ -418,13 +418,12 @@ lfs_vget(void *vfs, ino_t ino)
 }
 
 /*
- * Check superblock magic number and checksum.
- * Sets lfs_is64 and lfs_dobyteswap.
+ * Tell the superblock accessors about its size and byte order.  Nothing but
+ * the magic number can be read before.
  */
 static int
-check_sb(struct lfs *fs)
+check_magic(struct lfs *fs)
 {
-	u_int32_t checksum;
 	u_int32_t magic;
 
 	/* we can read the magic out of either the 32-bit or 64-bit dlfs */
@@ -453,6 +452,20 @@ check_sb(struct lfs *fs)
 		       (unsigned long) LFS_MAGIC);
 		return 1;
 	}
+	return 0;
+}
+
+/*
+ * Check superblock magic number and checksum.
+ * Sets lfs_is64 and lfs_dobyteswap.
+ */
+static int
+check_sb(struct lfs *fs)
+{
+	u_int32_t checksum;
+
+	if (check_magic(fs))
+		return 1;
 
 	/* checksum */
 	checksum = lfs_sb_cksum(fs);
@@ -507,6 +520,12 @@ lfs_init(int devfd, daddr_t sblkno, daddr_t idaddr, int dummy_read, int debug)
 		fs->lfs_devvp = devvp;
 		bp->b_flags |= B_INVAL;
 		brelse(bp, 0);
+
+		/* Without it there is no way to the other superblock either */
+		if (check_magic(fs)) {
+			free(fs);
+			return NULL;
+		}
 
 		dev_bsize = lfs_sb_getfsize(fs) >> lfs_sb_getfsbtodb(fs);
 	

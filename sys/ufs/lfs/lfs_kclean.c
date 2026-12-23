@@ -460,15 +460,16 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 int
 lfs_rewrite_segment(struct lfs *fs, int sn, int *fragsp, kauth_cred_t cred, struct lwp *l)
 {
-	daddr_t ooffset, offset, endpseg;
+	daddr_t ooffset, offset, startpseg, endpseg;
 
 	ASSERT_SEGLOCK(fs);
 
-	offset = lfs_sntod(fs, sn);
+	offset = startpseg = lfs_sntod(fs, sn);
 	lfs_skip_superblock(fs, &offset);
 	endpseg = lfs_sntod(fs, sn + 1);
 	
-	while (offset > 0 && offset != endpseg) {
+	/* At its end lfs_parse_pseg() moves on to the next one in the log. */
+	while (offset >= startpseg && offset < endpseg) {
 		/* First check summary validity (XXX unnecessary?) */
 		ooffset = offset;
 		lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
@@ -511,7 +512,7 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 	int i, error;
 	struct buf *bp;
 	SEGUSE *sup;
-	daddr_t offset, endpseg;
+	daddr_t offset, startpseg, endpseg;
 	
 	ASSERT_NO_SEGLOCK(fs);
 	
@@ -541,11 +542,11 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 		if (error)
 			break;
 
-		offset = lfs_sntod(fs, snn[i]);
+		offset = startpseg = lfs_sntod(fs, snn[i]);
 		lfs_skip_superblock(fs, &offset);
 		endpseg = lfs_sntod(fs, snn[i] + 1);
 		
-		while (offset > 0 && offset != endpseg) {
+		while (offset >= startpseg && offset < endpseg) {
 			lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
 				       ino_func_setclean, finfo_func_setclean,
 				       CKSEG_NONE, NULL);

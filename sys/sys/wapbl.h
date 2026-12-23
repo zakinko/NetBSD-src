@@ -249,6 +249,7 @@ struct wapbl_replay {
 	int64_t wr_circ_off;
 	int64_t wr_circ_size;	
 	uint32_t wr_generation;
+	uint32_t wr_flags;
 
 	void *wr_scratch;
 

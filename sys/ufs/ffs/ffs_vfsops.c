@@ -2460,6 +2460,12 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	mutex_exit(&mp->um_lock);
 
 	bfs = (struct fs *)bp->b_data;
+	/* Not for a log that mount -f left alone, see FS_JOURNAL_STALE() */
+	if (mp->um_mountp->mnt_wapbl || mp->um_mountp->mnt_wapbl_replay) {
+		bfs->fs_journal_clean = bfs->fs_clean;
+		bfs->fs_journal_time = bfs->fs_time;
+		bfs->fs_journal_old_time = bfs->fs_old_time;
+	}
 
 	bfs->fs_flags &= ~FS_INTERNAL;
 	ffs_oldfscompat_write((struct fs *)bp->b_data, mp);

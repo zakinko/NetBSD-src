@@ -716,6 +716,15 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return EINVAL;
 			}
 #endif
+#ifdef WAPBL
+			if ((fs->fs_flags & FS_DOWAPBL) &&
+			    !mp->mnt_wapbl_replay) {
+				printf("%s: log corrupted;"
+				    " replay cancelled\n",
+				    mp->mnt_stat.f_mntonname);
+				return EFTYPE;
+			}
+#endif /* WAPBL */
 			fs->fs_ronly = 0;
 			fs->fs_clean =
 			    fs->fs_clean == FS_ISCLEAN ? FS_WASCLEAN : 0;
@@ -723,11 +732,6 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 #ifdef WAPBL
 			if (fs->fs_flags & FS_DOWAPBL) {
 				const char *nm = mp->mnt_stat.f_mntonname;
-				if (!mp->mnt_wapbl_replay) {
-					printf("%s: log corrupted;"
-					    " replay cancelled\n", nm);
-					return EFTYPE;
-				}
 				printf("%s: replaying log to disk\n", nm);
 				error = wapbl_replay_write(mp->mnt_wapbl_replay,
 				    devvp);

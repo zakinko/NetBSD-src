@@ -443,6 +443,10 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 			/* Data Block */
 			bp = lfs_fakebuf(fs, vp, blkp->bi_lbn,
 					 blkp->bi_size, blkp->bi_bp);
+			if (bp == NULL) {
+				error = EFAULT;
+				goto err2;
+			}
 			/* Pretend we used bread() to get it */
 			bp->b_blkno = LFS_FSBTODB(fs, blkp->bi_daddr);
 		} else {
@@ -466,8 +470,10 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 				 * us, because we have the segment lock.
 				 */
 				error = copyin(blkp->bi_bp, bp->b_data, blkp->bi_size);
-				if (error)
+				if (error) {
+					brelse(bp, BC_INVAL);
 					goto err2;
+				}
 			}
 		}
 		if ((error = lfs_bwrite_ext(bp, BW_CLEAN)) != 0)

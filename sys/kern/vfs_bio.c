@@ -136,6 +136,7 @@ __KERNEL_RCSID(0, "$NetBSD: vfs_bio.c,v 1.309 2026/09/21 04:24:36 tsutsui Exp $"
 
 #include <sys/bitops.h>
 #include <sys/buf.h>
+#include <ddb/ddb.h>
 #include <sys/conf.h>
 #include <sys/cprng.h>
 #include <sys/cpu.h>
@@ -1019,6 +1020,7 @@ bawrite(buf_t *bp)
 void
 brelsel(buf_t *bp, int set)
 {
+	static int nlost;
 	struct bqueue *bufq;
 	struct vnode *vp;
 
@@ -1086,6 +1088,13 @@ brelsel(buf_t *bp, int set)
 		 * If it's invalid or empty, dissociate it from its vnode
 		 * and put on the head of the appropriate queue.
 		 */
+		if (ISSET(bp->b_oflags, BO_DELWRI) && bp->b_vp != NULL &&
+		    bp->b_vp->v_type == VBLK && nlost++ < 5) {
+			printf("BUFLOST blk %jd size %d flags %x o %x c %x err %d\n",
+			    (intmax_t)bp->b_blkno, bp->b_bcount, bp->b_flags,
+			    bp->b_oflags, bp->b_cflags, bp->b_error);
+			db_stacktrace();
+		}
 		if (ISSET(bp->b_flags, B_LOCKED)) {
 			if (wapbl_vphaswapbl(vp = bp->b_vp)) {
 				struct mount *mp = wapbl_vptomp(vp);
@@ -1716,6 +1725,10 @@ biodone2(buf_t *bp)
 	SET(bp->b_oflags, BO_DONE);
 	BIO_SETPRIO(bp, BPRIO_DEFAULT);
 
+	if (!ISSET(bp->b_flags, B_READ) && bp->b_error != 0)
+		printf("WRERR blk %jd size %d err %d vtype %d\n",
+		    (intmax_t)bp->b_blkno, bp->b_bcount, bp->b_error,
+		    bp->b_vp ? bp->b_vp->v_type : -1);
 	/* Wake up waiting writers. */
 	if (!ISSET(bp->b_flags, B_READ))
 		vwakeup(bp);

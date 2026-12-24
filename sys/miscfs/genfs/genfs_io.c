@@ -1291,6 +1291,22 @@ retry:
 			rw_exit(slock);
 			error = GOP_WRITE(vp, pgs, npages, flags);
 			/*
+			 * copy-on-write for a snapshot may add buffers to
+			 * the transaction.  start a new one now and then, so
+			 * that it does not get larger than the log.
+			 */
+			if (holds_wapbl) {
+				int error1;
+
+				WAPBL_END(trans_mp);
+				error1 = WAPBL_BEGIN(trans_mp);
+				if (error1) {
+					holds_wapbl = false;
+					if (!error)
+						error = error1;
+				}
+			}
+			/*
 			 * as we dropped the object lock, our cached pages can
 			 * be stale.
 			 */

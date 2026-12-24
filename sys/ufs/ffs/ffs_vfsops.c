@@ -750,11 +750,14 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 
 #ifdef WAPBL
 		error = ffs_wapbl_start(mp);
-		if (error) {
+		if (error)
 			DPRINTF("ffs_wapbl_start returned %d", error);
-			return error;
-		}
 #endif /* WAPBL */
+#ifndef FFS_NO_SNAPSHOT
+		ffs_snapshot_mount_done(mp);
+#endif
+		if (error)
+			return error;
 
 #ifdef QUOTA2
 		if (!fs->fs_ronly) {
@@ -1606,12 +1609,15 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		}
 
 		error = ffs_wapbl_start(mp);
-		if (error) {
+		if (error)
 			DPRINTF("ffs_wapbl_start returned %d", error);
-			goto out1;
-		}
 	}
 #endif /* WAPBL */
+#ifndef FFS_NO_SNAPSHOT
+	ffs_snapshot_mount_done(mp);
+#endif
+	if (error)
+		goto out1;
 	if (ronly == 0) {
 #ifdef QUOTA2
 		error = ffs_quota2_mount(mp);

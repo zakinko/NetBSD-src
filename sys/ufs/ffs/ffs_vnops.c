@@ -444,6 +444,8 @@ ffs_full_fsync(struct vnode *vp, int flags)
 			if (error && (flags & FSYNC_RECLAIM) == 0)
 				return error;
 			allerror = error;
+			if (error)
+				printf("COUNT ffs_vnops goes on after putpages %d\n", error);
 		}
 
 		/*
@@ -467,6 +469,8 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		}
 		if (error && !allerror)
 			allerror = error;
+		if (error && (flags & FSYNC_RECLAIM) != 0)
+			printf("COUNT ffs_vnops goes on after update %d\n", error);
 		if ((error && (flags & FSYNC_RECLAIM) == 0) ||
 		    (flags & FSYNC_NOLOG) != 0)
 			return allerror;
@@ -477,6 +481,8 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		 */
 		if (!LIST_EMPTY(&vp->v_dirtyblkhd)) {
 			error = wapbl_flush(mp->mnt_wapbl, 0);
+			if (allerror)
+				printf("COUNT flush after an error: %d\n", error);
 			if (error)
 				return error;
 		}

@@ -406,6 +406,8 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 			goto errout;
 		}
 		xlbn = lfs_lblkno(fs, length);
+#define	TT(w) printf("TT %s ino %ju size %jd->%jd db0 %jd frag %d blocks %jd\n", w, (uintmax_t)oip->i_number, (intmax_t)osize, (intmax_t)length, (intmax_t)lfs_dino_getdb(fs, oip->i_din, 0), (int)oip->i_lfs_fragsize[0], (intmax_t)lfs_dino_getblocks(fs, oip->i_din))
+		TT("balloc");
 		size = lfs_blksize(fs, oip, xlbn);
 		eoz = MIN(lfs_lblktosize(fs, xlbn) + size, osize);
 		ubc_zerorange(&ovp->v_uobj, length, eoz - length,
@@ -424,6 +426,7 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 		}
 	}
 
+	if (usepc && offset != 0) TT("flushed");
 	genfs_node_wrlock(ovp);
 
 	oip->i_size = length;
@@ -609,6 +612,7 @@ done:
 	}
 	mutex_exit(&lfs_lock);
 
+	if (usepc && offset != 0) TT("done");
 	oip->i_state |= IN_CHANGE;
 #if defined(LFS_QUOTA) || defined(LFS_QUOTA2)
 	(void) lfs_chkdq(oip, -blocksreleased, NOCRED, 0);

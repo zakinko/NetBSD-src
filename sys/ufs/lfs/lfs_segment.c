@@ -1526,6 +1526,8 @@ lfs_update_single(struct lfs *fs, struct segment *sp,
 		daddr = LFS_DBTOFSB(fs, daddr);
 
 	bb = lfs_numfrags(fs, size);
+	if (lbn == 0 && vp->v_type == VREG && ip->i_number > 2)
+		printf("TT write ino %ju size %d frag %d blocks %jd\n", (uintmax_t)ip->i_number, size, (int)ip->i_lfs_fragsize[0], (intmax_t)lfs_dino_getblocks(fs, ip->i_din));
 	switch (num) {
 	    case 0:
 		    ooff = lfs_dino_getdb(fs, ip->i_din, lbn);

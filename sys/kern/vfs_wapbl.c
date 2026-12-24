@@ -3468,7 +3468,7 @@ wapbl_replay_write(struct wapbl_replay *wr, struct vnode *fsdevvp)
 
 	scratch = wapbl_alloc(MAXBSIZE);
 
-	for (i = 0; i <= wr->wr_blkhashmask; ++i) {
+	for (i = 0; error == 0 && i <= wr->wr_blkhashmask; ++i) {
 		LIST_FOREACH(wb, &wr->wr_blkhash[i], wb_hash) {
 			off = wb->wb_off;
 			error = wapbl_circ_read(wr, scratch, fsblklen, &off);

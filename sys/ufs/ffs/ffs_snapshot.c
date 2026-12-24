@@ -683,6 +683,12 @@ snapshot_expunge(struct mount *mp, struct vnode *vp, struct fs *copy_fs,
 	    &ctx)))
 	{
 		/*
+		 * If ours is the last reference to the file, vrele() would
+		 * free its blocks here. This snapshot is not on the list
+		 * yet, and would not get to know that the fragment is free.
+		 * Leave that to the vrele thread, it has to wait for the
+		 * file system to be resumed.
+		 *
 		 * If there is a fragment, clear it here.
 		 */
 		xp = VTOI(xvp);
@@ -693,7 +699,7 @@ snapshot_expunge(struct mount *mp, struct vnode *vp, struct fs *copy_fs,
 			if (len > 0 && len < fs->fs_bsize) {
 				error = UFS_WAPBL_BEGIN(mp);
 				if (error) {
-					vrele(xvp);
+					vrele_async(xvp);
 					vfs_vnode_iterator_destroy(marker);
 					goto out;
 				}
@@ -720,7 +726,7 @@ snapshot_expunge(struct mount *mp, struct vnode *vp, struct fs *copy_fs,
 				UFS_WAPBL_END(mp);
 			}
 		}
-		vrele(xvp);
+		vrele_async(xvp);
 		if (error) {
 			vfs_vnode_iterator_destroy(marker);
 			goto out;

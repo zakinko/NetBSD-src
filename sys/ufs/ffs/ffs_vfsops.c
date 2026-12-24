@@ -789,6 +789,8 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 		    fs->fs_clean);
 	}
 
+	/* Snapshots are active, see fstrans_start() above. */
+	fstrans_start(mp);
 	if (UFS_WAPBL_BEGIN(mp) == 0) {
 		mutex_enter(&ump->um_lock);
 		if (fs->fs_fmod != 0) {
@@ -804,6 +806,7 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 		}
 		UFS_WAPBL_END(mp);
 	}
+	fstrans_done(mp);
 	if ((mp->mnt_flag & MNT_SOFTDEP) != 0) {
 		printf("%s: `-o softdep' is no longer supported, "
 		    "consider `-o log'\n", mp->mnt_stat.f_mntfromname);

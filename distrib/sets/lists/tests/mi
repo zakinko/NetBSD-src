@@ -1584,6 +1584,7 @@
 ./usr/tests/fs/ffs/t_snapshot_log			tests-fs-tests		atf,rump
 ./usr/tests/fs/ffs/t_snapshot_v2			tests-fs-tests		atf,rump
 ./usr/tests/fs/ffs/t_update_log				tests-fs-tests		atf,rump
+./usr/tests/fs/ffs/t_wapbl_foreign			tests-fs-tests		atf,rump
 ./usr/tests/fs/fifofs					tests-fs-tests		compattestfile,atf
 ./usr/tests/fs/fifofs/Atffile				tests-fs-tests		atf,rump
 ./usr/tests/fs/fifofs/Kyuafile				tests-fs-tests		atf,rump,kyua

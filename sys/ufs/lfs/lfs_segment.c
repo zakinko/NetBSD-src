@@ -132,7 +132,6 @@ static void lfs_cluster_aiodone(struct buf *);
 	    (flags & SEGM_CKP) ||					\
 	    lfs_sb_getnclean(fs) < LFS_MAX_ACTIVE)))
 
-int	 lfs_match_fake(struct lfs *, struct buf *);
 void	 lfs_newseg(struct lfs *);
 void	 lfs_updatemeta(struct segment *);
 void	 lfs_writesuper(struct lfs *, daddr_t);

@@ -244,6 +244,23 @@ ffs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 		ioflag |= IO_NORMAL;
 
 	fs = oip->i_fs;
+
+	/*
+	 * The inode has to be written before its blocks are freed.  Stop
+	 * here if there is no space to copy it to a snapshot first.  A
+	 * snapshot itself has to go in any case, that is what makes space.
+	 */
+	if ((oip->i_flags & SF_SNAPSHOT) == 0) {
+		struct buf *bp;
+
+		error = bread(oip->i_devvp,
+		    FFS_FSBTODB(fs, ino_to_fsba(fs, oip->i_number)),
+		    (int)fs->fs_bsize, B_MODIFY, &bp);
+		if (error)
+			return error;
+		brelse(bp, 0);
+	}
+
 #define i_din2 i_din.ffs2_din
 	extblocks = 0;
 	datablocks = DIP(oip, blocks);

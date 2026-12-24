@@ -118,7 +118,6 @@ static int ffs_copyonwrite(void *, struct buf *, bool);
 static int cowfsblk(struct vnode *, struct buf *, daddr_t, void *);
 static int snapblkaddr(struct vnode *, daddr_t, daddr_t *);
 static int rwfsblk(struct vnode *, int, void *, daddr_t);
-static int syncsnap(struct vnode *);
 static int wrsnapblk(struct vnode *, void *, daddr_t);
 static int blocks_in_journal(struct fs *);
 
@@ -1668,15 +1667,11 @@ retry:
 			DIP_ADD(ip, blocks, btodb(size));
 			ip->i_flag |= IN_CHANGE | IN_UPDATE;
 			UFS_WAPBL_UPDATE(vp, NULL, NULL, 0);
-			if (ip->i_nlink > 0 && mp->mnt_wapbl)
-				error = syncsnap(vp);
-			else
-				error = 0;
 			mutex_enter(&si->si_lock);
 			si->si_owner = NULL;
 			mutex_exit(&si->si_lock);
 			mutex_exit(&si->si_snaplock);
-			return (error == 0);
+			return (1);
 		}
 		if (lbn >= UFS_NDADDR)
 			brelse(ibp, 0);
@@ -1689,10 +1684,11 @@ retry:
 #endif
 		/*
 		 * If we have already read the old block contents, then
-		 * simply copy them to the new block. Note that we need
-		 * to synchronously write snapshots that have not been
-		 * unlinked, and hence will be visible after a crash,
-		 * to ensure their integrity.
+		 * simply copy them to the new block. wrsnapblk() writes
+		 * the copy synchronously if the snapshot has not been
+		 * unlinked, and hence will be visible after a crash. The
+		 * block pointers are only written synchronously when there
+		 * is no log.
 		 */
 		mutex_exit(&si->si_lock);
 		if (saved_data == NULL) {
@@ -1706,8 +1702,6 @@ retry:
 			}
 		}
 		error = wrsnapblk(vp, saved_data, lbn);
-		if (error == 0 && ip->i_nlink > 0 && mp->mnt_wapbl)
-			error = syncsnap(vp);
 		mutex_enter(&si->si_lock);
 		if (error)
 			break;
@@ -2100,10 +2094,11 @@ retry:
 #endif
 		/*
 		 * If we have already read the old block contents, then
-		 * simply copy them to the new block. Note that we need
-		 * to synchronously write snapshots that have not been
-		 * unlinked, and hence will be visible after a crash,
-		 * to ensure their integrity.
+		 * simply copy them to the new block. wrsnapblk() writes
+		 * the copy synchronously if the snapshot has not been
+		 * unlinked, and hence will be visible after a crash. The
+		 * block pointers are only written synchronously when there
+		 * is no log.
 		 */
 		mutex_exit(&si->si_lock);
 		if (saved_data == NULL) {
@@ -2117,19 +2112,12 @@ retry:
 			}
 		}
 		error = wrsnapblk(vp, saved_data, lbn);
-		if (error == 0 && ip->i_nlink > 0 && mp->mnt_wapbl)
-			error = syncsnap(vp);
 		mutex_enter(&si->si_lock);
 		if (error)
 			break;
 		if (gen != si->si_gen)
 			goto retry;
 	}
-	/*
-	 * Note that we need to synchronously write snapshots that
-	 * have not been unlinked, and hence will be visible after
-	 * a crash, to ensure their integrity.
-	 */
 	if (snapshot_locked) {
 		si->si_owner = NULL;
 		mutex_exit(&si->si_lock);
@@ -2285,40 +2273,12 @@ rwfsblk(struct vnode *vp, int flags, void *data, daddr_t lbn)
 }
 
 /*
- * Write all dirty buffers to disk and invalidate them.
- */
-static int
-syncsnap(struct vnode *vp)
-{
-	int error;
-	buf_t *bp;
-	struct fs *fs = VTOI(vp)->i_fs;
-
-	mutex_enter(&bufcache_lock);
-	while ((bp = LIST_FIRST(&vp->v_dirtyblkhd))) {
-		error = bbusy(bp, false, 0, NULL);
-		if (error == EPASSTHROUGH)
-			continue;
-		else if (error != 0) {
-			mutex_exit(&bufcache_lock);
-			return error;
-		}
-		KASSERT(bp->b_bcount == fs->fs_bsize);
-		mutex_exit(&bufcache_lock);
-		error = rwfsblk(vp, B_WRITE, bp->b_data,
-		    ffs_fragstoblks(fs, FFS_DBTOFSB(fs, bp->b_blkno)));
-		brelse(bp, BC_INVAL | BC_VFLUSH);
-		if (error)
-			return error;
-		mutex_enter(&bufcache_lock);
-	}
-	mutex_exit(&bufcache_lock);
-
-	return 0;
-}
-
-/*
  * Write the specified block to a snapshot.
+ *
+ * With a log, only the data bypasses it.  The block pointers and the inode
+ * have to be in the same transaction as the allocation, or after a crash the
+ * snapshot refers to a block that is free or belongs to another file, or has
+ * a wrong block count.
  */
 static int
 wrsnapblk(struct vnode *vp, void *data, daddr_t lbn)
@@ -2332,8 +2292,13 @@ wrsnapblk(struct vnode *vp, void *data, daddr_t lbn)
 	    FSCRED, (ip->i_nlink > 0 ? B_SYNC : 0), &bp);
 	if (error)
 		return error;
+	UFS_WAPBL_UPDATE(vp, NULL, NULL, 0);
 	memcpy(bp->b_data, data, fs->fs_bsize);
-	if (ip->i_nlink > 0)
+	if (ip->i_nlink > 0 && vp->v_mount->mnt_wapbl) {
+		error = rwfsblk(vp, B_WRITE, bp->b_data,
+		    ffs_fragstoblks(fs, FFS_DBTOFSB(fs, bp->b_blkno)));
+		brelse(bp, BC_INVAL);
+	} else if (ip->i_nlink > 0)
 		error = bwrite(bp);
 	else
 		bawrite(bp);

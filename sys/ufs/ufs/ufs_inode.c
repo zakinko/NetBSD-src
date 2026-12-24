@@ -89,7 +89,7 @@ ufs_inactive(void *v)
 	struct vnode *vp = ap->a_vp;
 	struct inode *ip = VTOI(vp);
 	struct mount *mp = vp->v_mount;
-	mode_t mode;
+	mode_t mode = 0;
 	int allerror = 0, error;
 	bool wapbl_locked = false;
 
@@ -109,26 +109,24 @@ ufs_inactive(void *v)
 		 * All file blocks must be freed before we can let the vnode
 		 * be reclaimed, so can't postpone full truncating any further.
 		 */
-		ufs_truncate_all(vp);
-
-#if defined(QUOTA) || defined(QUOTA2)
-		error = UFS_WAPBL_BEGIN(mp);
-		if (error) {
+		error = ufs_truncate_all(vp);
+		if (error && (DIP(ip, size) != 0 || DIP(ip, blocks) != 0)) {
+			/*
+			 * Keep the inode, it still has its blocks.  We get
+			 * here again before the vnode is reclaimed.
+			 */
 			allerror = error;
 		} else {
-			wapbl_locked = true;
-			(void)chkiq(ip, -1, NOCRED, 0);
+			DIP_ASSIGN(ip, rdev, 0);
+			mode = ip->i_mode;
+			ip->i_mode = 0;
+			ip->i_omode = mode;
+			DIP_ASSIGN(ip, mode, 0);
+			ip->i_flag |= IN_CHANGE | IN_UPDATE;
+			/*
+			 * Defer final inode free and update to ufs_reclaim().
+			 */
 		}
-#endif
-		DIP_ASSIGN(ip, rdev, 0);
-		mode = ip->i_mode;
-		ip->i_mode = 0;
-		ip->i_omode = mode;
-		DIP_ASSIGN(ip, mode, 0);
-		ip->i_flag |= IN_CHANGE | IN_UPDATE;
-		/*
-		 * Defer final inode free and update to ufs_reclaim().
-		 */
 	}
 
 	if (ip->i_flag & (IN_CHANGE | IN_UPDATE | IN_MODIFIED)) {
@@ -140,7 +138,24 @@ ufs_inactive(void *v)
 			}
 			wapbl_locked = true;
 		}
-		UFS_UPDATE(vp, NULL, NULL, 0);
+		error = UFS_UPDATE(vp, NULL, NULL, 0);
+		if (error && ip->i_nlink <= 0) {
+			/*
+			 * It is still in use on the disk, do not free it.
+			 * Nor keep others from syncing the file system.
+			 */
+			if (mode != 0) {
+				ip->i_mode = mode;
+				ip->i_omode = 0;
+				DIP_ASSIGN(ip, mode, mode);
+			}
+			ip->i_flag &= ~(IN_CHANGE | IN_UPDATE | IN_MODIFIED);
+			allerror = error;
+		}
+#if defined(QUOTA) || defined(QUOTA2)
+		else if (mode != 0)
+			(void)chkiq(ip, -1, NOCRED, 0);
+#endif
 	}
 out:
 	if (wapbl_locked)

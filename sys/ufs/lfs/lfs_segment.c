@@ -810,6 +810,24 @@ lfs_segwrite(struct mount *mp, int flags)
 	return (0);
 }
 
+/* Test only: has the file copies from lfs_markv() that are gathered? */
+int lfstest_gathered(struct vnode *);
+int
+lfstest_gathered(struct vnode *vp)
+{
+	struct buf *bp;
+	int found = 0;
+
+	if (vp->v_type != VREG)
+		return 0;
+	mutex_enter(&bufcache_lock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs)
+		if (LFS_IS_MALLOC_BUF(bp) && (bp->b_flags & B_GATHERED))
+			found = 1;
+	mutex_exit(&bufcache_lock);
+	return found;
+}
+
 /*
  * Write the dirty blocks associated with a vnode.
  */
@@ -878,6 +896,9 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		error = VOP_PUTPAGES(vp, 0, 0,
 				     PGO_CLEANIT | PGO_ALLPAGES | PGO_LOCKED);
 	}
+
+	if (lfstest_gathered(vp))
+		kpause("lfstest2", false, hz / 4, NULL);
 
 	/*
 	 * It may not be necessary to write the meta-data blocks at this point,

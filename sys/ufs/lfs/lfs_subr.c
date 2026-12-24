@@ -916,7 +916,10 @@ lfs_clrclean(struct lfs *fs, struct vnode *vp)
 
 	if (vp->v_type == VREG && vp != fs->lfs_ivnode)
 		lfs_ungather(fs, NULL, vp, lfs_match_data);
-	
+	else if (vp->v_type == VDIR)
+		/* Only the copies.  Its other buffers may be dirty. */
+		lfs_ungather(fs, NULL, vp, lfs_match_fake);
+
 	mutex_enter(&lfs_lock);
 	TAILQ_REMOVE(&fs->lfs_cleanhd, ip, i_lfs_clean);
 	LFS_CLR_UINO(VTOI(vp), IN_CLEANING);

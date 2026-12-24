@@ -879,6 +879,9 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 				     PGO_CLEANIT | PGO_ALLPAGES | PGO_LOCKED);
 	}
 
+	if (vp->v_type == VREG && ip->i_nlink <= 0)
+		kpause("lfstest2", false, hz / 4, NULL);
+
 	/*
 	 * It may not be necessary to write the meta-data blocks at this point,
 	 * as the roll-forward recovery code should be able to reconstruct the

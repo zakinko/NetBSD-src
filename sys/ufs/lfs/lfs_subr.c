@@ -903,6 +903,11 @@ lfs_clrclean(struct lfs *fs, struct vnode *vp)
 	}
 	mutex_exit(&lfs_lock);
 
+	if (vp->v_type == VREG && ip->i_nlink <= 0 &&
+	    !LIST_EMPTY(&vp->v_dirtyblkhd)) {
+		printf("TT copies left, ino %ju\n", (uintmax_t)ip->i_number);
+		kpause("lfstest1", false, hz / 4, NULL);
+	}
 	if (vp->v_type == VREG && vp != fs->lfs_ivnode)
 		lfs_ungather(fs, NULL, vp, lfs_match_data);
 	

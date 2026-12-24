@@ -1374,12 +1374,38 @@ restart:
 		nbp = LIST_NEXT(bp, b_vnbufs);
 		if (!match(fs, bp))
 			continue;
+		/*
+		 * Another thread may have the segment lock and be about to
+		 * write this one.  It is freed when that is done.
+		 */
+		if (LFS_IS_MALLOC_BUF(bp) && (bp->b_flags & B_GATHERED))
+			continue;
 		error = bbusy(bp, false, hz / 10 + 1, NULL);
 		if (error != 0) {
 			if (error == EPASSTHROUGH)
 				goto restart;
 			mutex_exit(&bufcache_lock);
 			return (error);
+		}
+		if (LFS_IS_MALLOC_BUF(bp)) {
+			/*
+			 * From lfs_markv(), and not written since the file
+			 * has been removed.  It was never in the buffer
+			 * cache, so it must not be released to it.
+			 */
+			mutex_enter(bp->b_objlock);
+			if (bp->b_oflags & BO_DELWRI) {
+				bp->b_oflags &= ~BO_DELWRI;
+				lfs_sb_addavail(fs,
+				    lfs_btofsb(fs, bp->b_bcount));
+				wakeup(&fs->lfs_availsleep);
+			}
+			mutex_exit(bp->b_objlock);
+			LFS_UNLOCK_BUF(bp);
+			mutex_exit(&bufcache_lock);
+			lfs_freebuf(fs, bp);
+			mutex_enter(&bufcache_lock);
+			goto restart;
 		}
 		brelsel(bp, (bp->b_flags & B_GATHERED ?
 			     0 : (BC_INVAL | BC_VFLUSH)));

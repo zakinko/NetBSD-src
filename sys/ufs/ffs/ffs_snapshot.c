@@ -1172,11 +1172,13 @@ indiracct(struct vnode *snapvp, struct vnode *cancelvp, int level,
 	/*
 	 * We have to expand bread here since it will deadlock looking
 	 * up the block number for any blocks that are not in the cache.
+	 * The block is only read. Don't use ffs_getblk(), it would copy
+	 * the block to older snapshots, and we have no transaction here.
 	 */
-	error = ffs_getblk(cancelvp, lbn, FFS_FSBTODB(fs, blkno), fs->fs_bsize,
-	    false, &bp);
-	if (error)
-		return error;
+	bp = getblk(cancelvp, lbn, fs->fs_bsize, 0, 0);
+	if (bp == NULL)
+		return ENOMEM;
+	bp->b_blkno = FFS_FSBTODB(fs, blkno);
 	if ((bp->b_oflags & (BO_DONE | BO_DELWRI)) == 0 && (error =
 	    rwfsblk(bp->b_vp, B_READ, bp->b_data, ffs_fragstoblks(fs, blkno)))) {
 		brelse(bp, 0);

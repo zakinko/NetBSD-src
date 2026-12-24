@@ -115,6 +115,8 @@ __KERNEL_RCSID(0, "$NetBSD: ufs_vnops.c,v 1.264 2026/01/22 03:24:19 riastradh Ex
 #include <ufs/ufs/ufs_extern.h>
 #include <ufs/ufs/ufs_wapbl.h>
 #include <ufs/ufs/ufsmount.h>
+#include <ufs/ffs/fs.h>
+#include <ddb/ddb.h>
 
 #ifdef UVMHIST
 #include <uvm/uvm.h>
@@ -1892,6 +1894,21 @@ ufs_strategy(void *v)
 	if (bp->b_blkno < 0) { /* block is not on disk */
 		biodone(bp);
 		return 0;
+	}
+	if (!BUF_ISREAD(bp)) {
+		struct fs *fs = ip->i_fs;
+		daddr_t b = FFS_DBTOFSB(fs, bp->b_blkno);
+		daddr_t e = b + howmany(bp->b_bcount, fs->fs_fsize);
+		u_int c;
+
+		for (c = dtog(fs, b); c < fs->fs_ncg && c <= dtog(fs, e); c++)
+			if (cgtod(fs, c) >= b && cgtod(fs, c) < e) {
+				printf("CGOVER ino %ju lblk %jd blk %jd size %d "
+				    "covers cg %u\n", (uintmax_t)ip->i_number,
+				    (intmax_t)bp->b_lblkno, (intmax_t)b,
+				    bp->b_bcount, c);
+				db_stacktrace();
+			}
 	}
 	vp = ip->i_devvp;
 

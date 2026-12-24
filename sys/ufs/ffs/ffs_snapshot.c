@@ -1367,6 +1367,24 @@ blocks_in_journal(struct fs *fs)
 }
 
 /*
+ * Return the number of active snapshots.
+ */
+int
+ffs_snapcount(struct mount *mp)
+{
+	struct snap_info *si = VFSTOUFS(mp)->um_snapinfo;
+	struct inode *ip;
+	int n = 0;
+
+	mutex_enter(&si->si_lock);
+	TAILQ_FOREACH(ip, &si->si_snapshots, i_nextsnap)
+		n++;
+	mutex_exit(&si->si_lock);
+
+	return n;
+}
+
+/*
  * Decrement extra reference on snapshot when last name is removed.
  * It will not be freed until the last open reference goes away.
  */

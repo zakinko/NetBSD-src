@@ -2211,6 +2211,8 @@ int
 wapbl_register_deallocation(struct wapbl *wl, daddr_t blk, int len, bool force,
     void **cookiep)
 {
+	static struct timeval lasttime;
+	static const struct timeval interval = { .tv_sec = 10 };
 	struct wapbl_dealloc *wd;
 	int error = 0;
 
@@ -2233,10 +2235,11 @@ wapbl_register_deallocation(struct wapbl *wl, daddr_t blk, int len, bool force,
 		 * many times, this could overflow maximum transaction size
 		 * and panic later.
 		 */
-		printf("%s: forced dealloc registration over limit:"
-		    " %d >= %d\n",
-		    wl->wl_mount->mnt_stat.f_mntonname,
-		    wl->wl_dealloccnt, wl->wl_dealloclim);
+		if (ratecheck(&lasttime, &interval))
+			printf("%s: forced dealloc registration over limit:"
+			    " %d >= %d\n",
+			    wl->wl_mount->mnt_stat.f_mntonname,
+			    wl->wl_dealloccnt, wl->wl_dealloclim);
 	}
 
 	wl->wl_dealloccnt++;
@@ -2309,8 +2312,12 @@ wapbl_check_space(struct wapbl *wl, size_t len)
 	/*
 	 * Only the length counts here.  Three quarters of the log is also
 	 * where wapbl_register_deallocation() stops, and wapbl_begin()
-	 * flushes at one half, so there is room in the next transaction.
+	 * flushes at one half, so there is room for a quarter in the next
+	 * transaction.
 	 */
+	if (len > wl->wl_circ_size / 4)
+		return SET_ERROR(EFBIG);
+
 	mutex_enter(&wl->wl_mtx);
 	if (wapbl_log_is_short(wl, len, 3))
 		error = SET_ERROR(EAGAIN);

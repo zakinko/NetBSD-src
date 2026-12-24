@@ -424,6 +424,7 @@ ffs_full_fsync(struct vnode *vp, int flags)
 
 #ifdef WAPBL
 	struct mount *mp = vp->v_mount;
+	int uerror;
 
 	if (mp && mp->mnt_wapbl) {
 
@@ -462,8 +463,15 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		} else {
 			error = 0;
 		}
-		if (error || (flags & FSYNC_NOLOG) != 0)
+		/*
+		 * When the vnode is reclaimed its buffers have to go. They
+		 * are in one transaction with the changes of others, so
+		 * write the log even if the inode can't be updated.
+		 */
+		if ((error && (flags & FSYNC_RECLAIM) == 0) ||
+		    (flags & FSYNC_NOLOG) != 0)
 			return error;
+		uerror = error;
 
 		/*
 		 * Don't flush the log if the vnode being flushed
@@ -482,7 +490,7 @@ ffs_full_fsync(struct vnode *vp, int flags)
 			mutex_exit(vp->v_interlock);
 		}
 
-		return error;
+		return uerror;
 	}
 #endif /* WAPBL */
 

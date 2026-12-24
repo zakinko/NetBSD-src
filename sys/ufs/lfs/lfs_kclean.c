@@ -461,6 +461,7 @@ int
 lfs_rewrite_segment(struct lfs *fs, int sn, int *fragsp, kauth_cred_t cred, struct lwp *l)
 {
 	daddr_t ooffset, offset, startpseg, endpseg;
+	int error;
 
 	ASSERT_SEGLOCK(fs);
 
@@ -470,12 +471,12 @@ lfs_rewrite_segment(struct lfs *fs, int sn, int *fragsp, kauth_cred_t cred, stru
 	
 	/* At its end lfs_parse_pseg() moves on to the next one in the log. */
 	while (offset >= startpseg && offset < endpseg) {
-		/* First check summary validity (XXX unnecessary?) */
+		/* First check that it can be read and the checksums. */
 		ooffset = offset;
-		lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
+		error = lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
 			     NULL, NULL, CKSEG_CKSUM, NULL);
-		if (offset == ooffset)
-			break;
+		if (error)
+			return error;
 
 		/*
 		 * Valid, proceed.
@@ -512,7 +513,7 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 	int i, error;
 	struct buf *bp;
 	SEGUSE *sup;
-	daddr_t offset, startpseg, endpseg;
+	daddr_t ooffset, offset, startpseg, endpseg;
 	
 	ASSERT_NO_SEGLOCK(fs);
 	
@@ -547,6 +548,12 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 		endpseg = lfs_sntod(fs, snn[i] + 1);
 		
 		while (offset >= startpseg && offset < endpseg) {
+			/* lfs_rewrite_segment() will stop here too. */
+			ooffset = offset;
+			if (lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
+				       NULL, NULL, CKSEG_CKSUM, NULL) != 0)
+				break;
+			offset = ooffset;
 			lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
 				       ino_func_setclean, finfo_func_setclean,
 				       CKSEG_NONE, NULL);

@@ -500,7 +500,7 @@ ffs_realloccg(struct inode *ip, daddr_t lbprev, daddr_t bprev, daddr_t bpref,
 			/* this should never fail */
 			error = UFS_WAPBL_REGISTER_DEALLOCATION_FORCE(
 			    ip->i_ump->um_mountp, FFS_FSBTODB(fs, bprev),
-			    osize);
+			    osize, NULL);
 			if (error)
 				panic("ffs_realloccg: dealloc registration failed");
 		} else {

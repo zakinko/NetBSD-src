@@ -94,7 +94,7 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_inode.c,v 1.133 2026/12/10 21:24:29 christos Exp
 #include <ufs/ffs/ffs_extern.h>
 
 static int ffs_indirtrunc(struct inode *, daddr_t, daddr_t, daddr_t, int,
-			  int, int64_t *);
+			  int, bool, int64_t *);
 
 /*
  * Update the access, modified, and inode change times as specified
@@ -491,7 +491,7 @@ ffs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 			    
 			error = ffs_indirtrunc(oip, indir_lbn[level],
 			    FFS_FSBTODB(fs, bn), lastiblock[level], level,
-			    ioflag, &blocksreleased);
+			    ioflag, false, &blocksreleased);
 			if (error) {
 				if (dcookie) {
 					UFS_WAPBL_UNREGISTER_DEALLOCATION(
@@ -595,7 +595,7 @@ out:
 	 * Set length back to old size if deallocation failed. Some indirect
 	 * blocks were deallocated creating a hole, but that is okay.
 	 */
-	if (error == EAGAIN) {
+	if (error) {
 		if (!allerror)
 			allerror = error;
 		length = osize;
@@ -619,24 +619,153 @@ out:
 }
 
 /*
+ * Get the buffer of an indirect block.  bmap() may not find the block any
+ * more, but we have the disk address, so set b_blkno instead of letting
+ * bread() do everything for us.
+ */
+static int
+ffs_indirread(struct inode *ip, daddr_t lbn, daddr_t dbn, struct buf **bpp)
+{
+	struct vnode *vp = ITOV(ip);
+	struct fs *fs = ip->i_fs;
+	struct buf *bp;
+	int error = 0;
+
+	bp = getblk(vp, lbn, fs->fs_bsize, 0, 0);
+	if (bp == NULL)
+		return ENOMEM;
+
+	if (bp->b_oflags & (BO_DONE | BO_DELWRI)) {
+		/* Braces must be here in case trace evaluates to nothing. */
+		trace(TR_BREADHIT, pack(vp, fs->fs_bsize), lbn);
+	} else {
+		trace(TR_BREADMISS, pack(vp, fs->fs_bsize), lbn);
+		curlwp->l_ru.ru_inblock++;	/* pay for read */
+		bp->b_flags |= B_READ;
+		bp->b_flags &= ~B_COWDONE;	/* we change blkno below */
+		if (bp->b_bcount > bp->b_bufsize)
+			panic("ffs_indirread: bad buffer size");
+		bp->b_blkno = dbn;
+		BIO_SETPRIO(bp, BPRIO_TIMECRITICAL);
+		VOP_STRATEGY(vp, bp);
+		error = biowait(bp);
+	}
+	if (error) {
+		brelse(bp, 0);
+		return error;
+	}
+
+	*bpp = bp;
+	return 0;
+}
+
+/* What freeing blocks can change in the log. */
+struct indirspace {
+	size_t	is_ptrsize;	/* one block of pointers in each snapshot */
+	daddr_t	is_lastptr;	/* number of that block for the last block */
+	int	is_lastcg;	/* cylinder group of the last block */
+	size_t	is_len;		/* sum */
+};
+
+/*
+ * Add up what is needed to free the blocks below an indirect block.
+ */
+static int
+ffs_indirspace(struct inode *ip, daddr_t lbn, struct buf *bp, int level,
+    struct indirspace *is)
+{
+	struct fs *fs = ip->i_fs;
+	const int needswap = UFS_FSNEEDSWAP(fs);
+	struct buf *cbp;
+	daddr_t nb, ptr, factor = 1;
+	int i, error = 0;
+
+	for (i = SINGLE; i < level; i++)
+		factor *= FFS_NINDIR(fs);
+
+	for (i = FFS_NINDIR(fs) - 1; i >= 0; i--) {
+		if (ip->i_ump->um_fstype == UFS1)
+			nb = ufs_rw32(((int32_t *)bp->b_data)[i], needswap);
+		else
+			nb = ufs_rw64(((int64_t *)bp->b_data)[i], needswap);
+		if (nb == 0)
+			continue;
+
+		ptr = (ffs_fragstoblks(fs, nb) - UFS_NDADDR) / FFS_NINDIR(fs);
+		if (ptr != is->is_lastptr) {
+			is->is_lastptr = ptr;
+			is->is_len += is->is_ptrsize;
+		}
+		if (dtog(fs, nb) != is->is_lastcg) {
+			is->is_lastcg = dtog(fs, nb);
+			is->is_len += fs->fs_bsize;
+		}
+		error = UFS_WAPBL_CHECK_SPACE(ip->i_ump->um_mountp, is->is_len);
+		if (error && error != EAGAIN)
+			return error;
+
+		if (level > SINGLE) {
+			error = ffs_indirread(ip, lbn + 1 - i * factor,
+			    FFS_FSBTODB(fs, nb), &cbp);
+			if (error)
+				return error;
+			error = ffs_indirspace(ip, lbn + 1 - i * factor, cbp,
+			    level - 1, is);
+			brelse(cbp, 0);
+			if (error)
+				return error;
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * There is no space to copy an indirect block to the snapshots.  See if
+ * all blocks below it can be freed in this transaction, so that it does not
+ * have to be written.  Return cowerror if not, and EAGAIN if they can be
+ * freed in the next one.
+ */
+static int
+ffs_indirfits(struct inode *ip, daddr_t lbn, struct buf *bp, int level,
+    int ioflag, int cowerror)
+{
+	struct mount *mp = ip->i_ump->um_mountp;
+	size_t bsize = ip->i_fs->fs_bsize;
+	struct indirspace is = { .is_lastptr = -1, .is_lastcg = -1 };
+
+#ifndef FFS_NO_SNAPSHOT
+	is.is_ptrsize = ffs_snapcount(mp) * bsize;
+#endif
+	is.is_len = is.is_ptrsize + bsize;	/* for the block itself */
+	if (ffs_indirspace(ip, lbn, bp, level, &is) != 0)
+		return cowerror;
+	if (UFS_WAPBL_CHECK_SPACE(mp, is.is_len) == 0)
+		return 0;
+	return (ioflag & IO_AGAIN) ? EAGAIN : cowerror;
+}
+
+/*
  * Release blocks associated with the inode ip and stored in the indirect
  * block bn.  Blocks are free'd in LIFO order up to (but not including)
  * lastbn.  If level is greater than SINGLE, the block is an indirect block
  * and recursive calls to indirtrunc must be used to cleanse other indirect
  * blocks.
  *
+ * If whole is set the block has not been copied to the snapshots, and must
+ * be freed in this transaction.
+ *
  * NB: triple indirect blocks are untested.
  */
 static int
 ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
-    int level, int ioflag, int64_t *countp)
+    int level, int ioflag, bool whole, int64_t *countp)
 {
 	int i;
 	struct buf *bp;
 	struct fs *fs = ip->i_fs;
 	int32_t *bap1 = NULL;
 	int64_t *bap2 = NULL;
-	struct vnode *vp;
 	daddr_t nb, nlbn, last;
 	char *copy = NULL;
 	int64_t factor;
@@ -644,6 +773,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	int error = 0, allerror = 0;
 	const int needswap = UFS_FSNEEDSWAP(fs);
 	const int wapbl = (ip->i_ump->um_mountp->mnt_wapbl != NULL);
+	bool changed = false;
 	void *dcookie;
 
 #define RBAP(ip, i) (((ip)->i_ump->um_fstype == UFS1) ? \
@@ -672,35 +802,31 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	 * Get buffer of block pointers, zero those entries corresponding
 	 * to blocks to be free'd, and update on disk copy first.  Since
 	 * double(triple) indirect before single(double) indirect, calls
-	 * to bmap on these blocks will fail.  However, we already have
-	 * the on disk address, so we have to set the b_blkno field
-	 * explicitly instead of letting bread do everything for us.
+	 * to bmap on these blocks will fail.
 	 */
-	vp = ITOV(ip);
-	error = ffs_getblk(vp, lbn, FFS_NOBLK, fs->fs_bsize, false, &bp);
+	error = ffs_indirread(ip, lbn, dbn, &bp);
 	if (error)
 		return error;
 
-	if (bp->b_oflags & (BO_DONE | BO_DELWRI)) {
-		/* Braces must be here in case trace evaluates to nothing. */
-		trace(TR_BREADHIT, pack(vp, fs->fs_bsize), lbn);
-	} else {
-		trace(TR_BREADMISS, pack(vp, fs->fs_bsize), lbn);
-		curlwp->l_ru.ru_inblock++;	/* pay for read */
-		bp->b_flags |= B_READ;
-		bp->b_flags &= ~B_COWDONE;	/* we change blkno below */
-		if (bp->b_bcount > bp->b_bufsize)
-			panic("ffs_indirtrunc: bad buffer size");
-		bp->b_blkno = dbn;
-		BIO_SETPRIO(bp, BPRIO_TIMECRITICAL);
-		VOP_STRATEGY(vp, bp);
-		error = biowait(bp);
-		if (error == 0)
-			error = fscow_run(bp, true);
-	}
-	if (error) {
-		brelse(bp, 0);
-		return error;
+	/*
+	 * Copy the block to the snapshots before it changes.  Without a log
+	 * one that is freed as a whole is not written, and ffs_blkfree()
+	 * gives it to the snapshot that needs it.  That is also why the
+	 * buffer does not come from ffs_getblk().  With a log it is written
+	 * if the rest has to wait for the next transaction.  If there is no
+	 * space for the copy, all of it has to be freed in this one.
+	 */
+	if (lastbn >= 0 || (wapbl && !whole)) {
+		error = fscow_run(bp, true);
+		if (error && lastbn < 0) {
+			error = ffs_indirfits(ip, lbn, bp, level, ioflag,
+			    error);
+			whole = true;
+		}
+		if (error) {
+			brelse(bp, 0);
+			return error;
+		}
 	}
 
 	/*
@@ -740,10 +866,16 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 
 		if ((ip->i_ump->um_mountp->mnt_wapbl) &&
 		    ((level > SINGLE) || (ITOV(ip)->v_type != VREG))) {
-			error = UFS_WAPBL_REGISTER_DEALLOCATION(
-			    ip->i_ump->um_mountp,
-			    FFS_FSBTODB(fs, nb), fs->fs_bsize,
-			    &dcookie);
+			if (whole)
+				error = UFS_WAPBL_REGISTER_DEALLOCATION_FORCE(
+				    ip->i_ump->um_mountp,
+				    FFS_FSBTODB(fs, nb), fs->fs_bsize,
+				    &dcookie);
+			else
+				error = UFS_WAPBL_REGISTER_DEALLOCATION(
+				    ip->i_ump->um_mountp,
+				    FFS_FSBTODB(fs, nb), fs->fs_bsize,
+				    &dcookie);
 			if (error)
 				goto out;
 		} else {
@@ -752,7 +884,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			 * block of pointers.  For a scattered file that
 			 * can be another one each time.
 			 */
-			if (ioflag & IO_AGAIN) {
+			if ((ioflag & IO_AGAIN) && !whole) {
 				error = UFS_WAPBL_CHECK_SPACE(
 				    ip->i_ump->um_mountp, fs->fs_bsize);
 				if (error)
@@ -764,7 +896,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 		if (level > SINGLE) {
 			error = ffs_indirtrunc(ip, nlbn, FFS_FSBTODB(fs, nb),
 					       (daddr_t)-1, level - 1, ioflag,
-					       countp);
+					       whole, countp);
 			if (error) {
 				if (dcookie) {
 					UFS_WAPBL_UNREGISTER_DEALLOCATION(
@@ -780,6 +912,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			    ip->i_number);
 
 		BAP_ASSIGN(ip, i, 0);
+		changed = true;
 		*countp += nblocks;
 	}
 
@@ -791,7 +924,8 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 		nb = RBAP(ip, i);
 		if (nb != 0) {
 			error = ffs_indirtrunc(ip, nlbn, FFS_FSBTODB(fs, nb),
-					       last, level - 1, ioflag, countp);
+					       last, level - 1, ioflag,
+					       false, countp);
 			if (error)
 				goto out;
 		}
@@ -806,11 +940,22 @@ out:
  	} else if (lastbn < 0 && error == 0) {
 		/* all freed, release without writing back */
 		brelse(bp, BC_INVAL);
-	} else if (wapbl) {
- 		/* only partially freed, write the updated block */
+	} else if (changed || (wapbl && lastbn >= 0)) {
+		/*
+		 * Only partially freed, write the updated block.  If it was
+		 * to be freed as a whole in one go, a block below it could
+		 * not be read, and it may not have been copied yet.  If that
+		 * fails the snapshots lose the rest of this file, but with
+		 * the old pointers its blocks would be freed twice.
+		 */
+		if (fscow_run(bp, false) != 0)
+			bp->b_flags |= B_COWDONE;
  		error = bwrite(bp);
  		if (!allerror)
  			allerror = error;
+	} else {
+		/* an error before anything was freed */
+		brelse(bp, 0);
 	}
 
 	return (allerror);

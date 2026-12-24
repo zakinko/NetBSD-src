@@ -262,6 +262,7 @@ ffs_alloc(struct inode *ip, daddr_t lbn, daddr_t bpref, int size,
 			ip->i_flag |= IN_CHANGE;
 		else
 			ip->i_flag |= IN_CHANGE | IN_UPDATE;
+		blkhist(fs, bno, 'A', size, ip->i_number, 0);
 		*bnp = bno;
 		return (0);
 	}
@@ -403,6 +404,8 @@ ffs_realloccg(struct inode *ip, daddr_t lbprev, daddr_t bprev, daddr_t bpref,
 	mutex_enter(&ump->um_lock);
 	if ((bno = ffs_fragextend(ip, cg, bprev, osize, nsize)) != 0) {
 		DIP_ADD(ip, blocks, btodb(nsize - osize));
+		if (bno > 0)
+			blkhist(fs, bno, 'R', nsize, ip->i_number, osize);
 		if (flags & IO_EXT)
 			ip->i_flag |= IN_CHANGE;
 		else
@@ -486,6 +489,8 @@ ffs_realloccg(struct inode *ip, daddr_t lbprev, daddr_t bprev, daddr_t bpref,
 		/* NOTREACHED */
 	}
 	bno = ffs_hashalloc(ip, cg, bpref, request, nsize, 0, ffs_alloccg);
+		if (bno > 0)
+			blkhist(fs, bno, 'R', nsize, ip->i_number, osize);
 	if (bno > 0) {
 		/*
 		 * Use forced deallocation registration, we can't handle
@@ -1746,6 +1751,7 @@ ffs_blkfree(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 	if (error)
 		return;
 
+	blkhist(fs, bno, 'F', size, inum, 0);
 	if (!ump->um_discarddata) {
 		ffs_blkfree_cg(fs, devvp, bno, size);
 		return;
@@ -1817,6 +1823,47 @@ ffs_blkfree(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 	}
 }
 
+/* TEST ONLY: what happened to each block */
+#define	NHB	50000
+#define	NHE	12
+static struct { uint32_t seq, ino, val; uint16_t n; char op; } bh[NHB][NHE];
+static uint8_t bhi[NHB];
+static uint32_t bhseq;
+u_long snapleak[4][2];
+
+void
+blkhist(struct fs *fs, daddr_t bno, char op, long size, ino_t ino, int64_t val)
+{
+	daddr_t lbn = ffs_fragstoblks(fs, bno);
+	int i;
+
+	if (lbn < 0 || lbn >= NHB)
+		return;
+	i = bhi[lbn];
+	bhi[lbn] = (i + 1) % NHE;
+	bh[lbn][i].seq = atomic_inc_32_nv(&bhseq);
+	bh[lbn][i].op = op;
+	bh[lbn][i].n = ffs_numfrags(fs, size);
+	bh[lbn][i].ino = ino;
+	bh[lbn][i].val = val;
+}
+
+void
+blkhist_dump(daddr_t lbn)
+{
+	int i, j;
+
+	if (lbn < 0 || lbn >= NHB)
+		return;
+	for (i = 0; i < NHE; i++) {
+		j = (bhi[lbn] + i) % NHE;
+		if (bh[lbn][j].op)
+			printf("BUFLOST %d %u %c n %u ino %u val %u\n",
+			    (int)lbn, bh[lbn][j].seq, bh[lbn][j].op,
+			    bh[lbn][j].n, bh[lbn][j].ino, bh[lbn][j].val);
+	}
+}
+
 /*
  * Give back what ffs_alloc() has just allocated, before it is used.
  *
@@ -1826,6 +1873,7 @@ void
 ffs_unalloc(struct inode *ip, daddr_t bno, int size, kauth_cred_t cred)
 {
 
+	blkhist(ip->i_fs, bno, 'U', size, ip->i_number, 0);
 	ffs_blkfree_cg(ip->i_fs, ip->i_devvp, bno, size);
 	DIP_ADD(ip, blocks, -btodb(size));
 	ip->i_flag |= IN_CHANGE | IN_UPDATE;

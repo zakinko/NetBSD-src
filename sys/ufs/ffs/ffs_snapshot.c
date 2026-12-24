@@ -284,6 +284,7 @@ ffs_snapshot(struct mount *mp, struct vnode *vp, struct timespec *ctime)
 	if (is_active_snapshot(si, ip))
 		panic("ffs_snapshot: %"PRIu64" already on list", ip->i_number);
 	TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
+	printf("BUFLOST made snapshot %ju\n", (uintmax_t)ip->i_number);
 	if (TAILQ_FIRST(&si->si_snapshots) == ip) {
 		/*
 		 * If this is the first snapshot on this filesystem, put the
@@ -1586,6 +1587,7 @@ retry:
 			error = ffs_balloc(vp, ffs_lblktosize(fs, (off_t)lbn),
 			    fs->fs_bsize, FSCRED, B_METAONLY, &ibp);
 			if (error) {
+				snapleak[0][size == fs->fs_bsize]++;
 				mutex_enter(&si->si_lock);
 				break;
 			}
@@ -1600,6 +1602,7 @@ retry:
 		/*
 		 * Check to see if block needs to be copied.
 		 */
+		blkhist(fs, bno, 'S', size, ip->i_number, blkno);
 		if (blkno == 0) {
 			/*
 			 * A block that we map is being freed. If it has not
@@ -1704,6 +1707,10 @@ retry:
 			}
 		}
 		error = wrsnapblk(vp, saved_data, lbn);
+		if (error) {
+			snapleak[1][size == fs->fs_bsize]++;
+			snapleak[2][0] += size;
+		}
 		mutex_enter(&si->si_lock);
 		if (error)
 			break;
@@ -1721,6 +1728,8 @@ retry:
 	 * not be freed. Although space will be lost, the snapshot
 	 * will stay consistent.
 	 */
+	if (error)
+		blkhist(fs, bno, 'E', size, inum, error);
 	return (error);
 }
 
@@ -1884,6 +1893,8 @@ ffs_snapshot_unmount(struct mount *mp)
 	struct vnode *vp = NULL;
 	struct snap_info *si;
 
+	printf("T SNAPLEAK balloc frag %lu full %lu copy frag %lu full %lu bytes %lu\n",
+	    snapleak[0][0], snapleak[0][1], snapleak[1][0], snapleak[1][1], snapleak[2][0]);
 	si = VFSTOUFS(mp)->um_snapinfo;
 	mutex_enter(&si->si_lock);
 	while ((xp = TAILQ_FIRST(&si->si_snapshots)) != 0) {
@@ -2050,6 +2061,29 @@ retry:
 			break;
 		}
 		/* Only one level of recursion allowed. */
+		if (!snapshot_locked) {
+			struct inode *zp;
+			daddr_t z;
+			int zi = 0;
+
+			printf("BUFLOST lbn %jd ino %ju bcount %d lblkno %jd flags %x\n",
+			    (intmax_t)lbn, (uintmax_t)(bp->b_vp == devvp ? 0 :
+			    VTOI(bp->b_vp)->i_number), bp->b_bcount,
+			    (intmax_t)bp->b_lblkno, bp->b_flags);
+			TAILQ_FOREACH(zp, &si->si_snapshots, i_nextsnap) {
+				z = -1;
+				mutex_exit(&si->si_lock);
+				if (lbn < UFS_NDADDR)
+					z = db_get(zp, lbn);
+				else
+					(void)snapblkaddr(ITOV(zp), lbn, &z);
+				mutex_enter(&si->si_lock);
+				printf("BUFLOST snap %d ino %ju entry %jd nlink %d\n",
+				    zi++, (uintmax_t)zp->i_number, (intmax_t)z,
+				    zp->i_nlink);
+			}
+			blkhist_dump(lbn);
+		}
 		KASSERT(snapshot_locked);
 		/*
 		 * Allocate the block into which to do the copy. Since

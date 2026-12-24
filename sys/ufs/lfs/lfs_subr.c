@@ -402,6 +402,8 @@ lfs_unmark_dirop(struct lfs *fs)
 			--lfs_dirvcount;
 			--fs->lfs_dirvcount;
 			vp->v_uflag &= ~VU_DIROP;
+			/* Before vrele(), which may free the inode */
+			ip->i_state &= ~IN_CDIROP;
 			TAILQ_REMOVE(&fs->lfs_dchainhd, ip, i_lfs_dchain);
 			wakeup(&lfs_dirvcount);
 			fs->lfs_unlockvp = vp;
@@ -409,7 +411,6 @@ lfs_unmark_dirop(struct lfs *fs)
 			vrele(vp);
 			mutex_enter(&lfs_lock);
 			fs->lfs_unlockvp = NULL;
-			ip->i_state &= ~IN_CDIROP;
 		}
 	}
 	TAILQ_REMOVE(&fs->lfs_dchainhd, marker, i_lfs_dchain);

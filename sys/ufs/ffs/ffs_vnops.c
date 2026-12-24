@@ -537,6 +537,13 @@ ffs_reclaim(void *v)
 	if (ip->i_nlink <= 0 && ip->i_omode != 0 &&
 	    (vp->v_mount->mnt_flag & MNT_RDONLY) == 0)
 		ffs_vfree(vp, ip->i_number, ip->i_omode);
+	else if (ip->i_nlink <= 0 && ip->i_mode != 0) {
+		/*
+		 * ufs_inactive() could not free it, so it is left to fsck_ffs.
+		 * The log must not wait for it, wapbl_stop() would fail.
+		 */
+		UFS_WAPBL_UNREGISTER_INODE(mp, ip->i_number, ip->i_mode);
+	}
 	UFS_WAPBL_END(mp);
 	if ((error = ufs_reclaim(vp)) != 0) {
 		return (error);

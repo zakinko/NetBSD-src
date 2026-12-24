@@ -73,6 +73,8 @@ __KERNEL_RCSID(0, "$NetBSD: vfs_wapbl.c,v 1.118 2026/11/22 09:14:51 hannken Exp 
 
 static int wapbl_flush_disk_cache = 1;
 static int wapbl_verbose_commit = 0;
+int wapbl_fail_begin = 0;
+int wapbl_fail_putpages = 0;
 static int wapbl_allow_dpofua = 0;	/* switched off by default for now */
 static int wapbl_journal_iobufs = 4;
 
@@ -349,6 +351,24 @@ SYSCTL_SETUP(wapbl_sysctl_init, "wapbl sysctl")
 	    CTLTYPE_INT, "verbose_commit",
 	    SYSCTL_DESCR("show time and size of wapbl log commits"),
 	    NULL, 0, &wapbl_verbose_commit, 0,
+	    CTL_CREATE, CTL_EOL);
+	if (rv)
+		return;
+
+	rv = sysctl_createv(clog, 0, &rnode, &cnode,
+	    CTLFLAG_PERMANENT|CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "fail_begin",
+	    SYSCTL_DESCR("test"),
+	    NULL, 0, &wapbl_fail_begin, 0,
+	    CTL_CREATE, CTL_EOL);
+	if (rv)
+		return;
+
+	rv = sysctl_createv(clog, 0, &rnode, &cnode,
+	    CTLFLAG_PERMANENT|CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "fail_putpages",
+	    SYSCTL_DESCR("test"),
+	    NULL, 0, &wapbl_fail_putpages, 0,
 	    CTL_CREATE, CTL_EOL);
 	if (rv)
 		return;
@@ -1228,6 +1248,11 @@ wapbl_begin(struct wapbl *wl, const char *file, int line)
 
 	KDASSERT(wl);
 
+	if (wapbl_fail_begin > 0 && (curlwp->l_flag & LW_SYSTEM) == 0 &&
+	    --wapbl_fail_begin == 0) {
+		printf("TEST: begin at %s:%d fails\n", file, line);
+		return EIO;
+	}
 	mutex_enter(&wl->wl_mtx);
 	doflush = wapbl_should_flush(wl, 2);
 	mutex_exit(&wl->wl_mtx);

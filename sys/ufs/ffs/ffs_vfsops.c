@@ -751,10 +751,12 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 		}
 
 #ifdef WAPBL
-		error = ffs_wapbl_start(mp);
-		if (error) {
-			DPRINTF("ffs_wapbl_start returned %d", error);
-			return error;
+		if (fs->fs_ronly == 0) {
+			error = ffs_wapbl_start(mp);
+			if (error) {
+				DPRINTF("ffs_wapbl_start returned %d", error);
+				return error;
+			}
 		}
 #endif /* WAPBL */
 

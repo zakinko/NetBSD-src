@@ -737,12 +737,15 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 					return error;
 				}
 				wapbl_replay_stop(mp->mnt_wapbl_replay);
-				fs->fs_clean = FS_ISCLEAN;
 			}
 #endif /* WAPBL */
 			fs->fs_ronly = 0;
-			fs->fs_clean =
-			    fs->fs_clean == FS_ISCLEAN ? FS_WASCLEAN : 0;
+			/* Don't bump fs_clean if we're replaying journal */
+			if (!((fs->fs_flags & FS_DOWAPBL) &&
+			    mp->mnt_wapbl_replay &&
+			    (fs->fs_clean & FS_WASCLEAN)))
+				fs->fs_clean = fs->fs_clean == FS_ISCLEAN ?
+				    FS_WASCLEAN : 0;
 			fs->fs_fmod = 1;
 #ifndef FFS_NO_SNAPSHOT
 			if (fs->fs_snapinum[0] != 0)

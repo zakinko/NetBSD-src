@@ -766,6 +766,10 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 		}
 #endif
 
+#ifndef FFS_NO_SNAPSHOT
+		ffs_snapshot_mount_done(mp);
+#endif
+
 		if ((mp->mnt_flag & MNT_DISCARD) && !(ump->um_discarddata))
 			ump->um_discarddata = ffs_discard_init(devvp, fs);
 
@@ -1633,6 +1637,10 @@ ffs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 		}
 #endif
 	 }
+
+#ifndef FFS_NO_SNAPSHOT
+	ffs_snapshot_mount_done(mp);
+#endif
 
 	if (mp->mnt_flag & MNT_DISCARD)
 		ump->um_discarddata = ffs_discard_init(devvp, fs);

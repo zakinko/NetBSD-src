@@ -765,13 +765,14 @@ retry:
 		if (check_dirty(fs, vp, startoffset, endoffset, blkeof,
 				ap->a_flags, 0, &busypg) < 0) {
 			write_and_wait(fs, vp, busypg, seglocked, NULL);
+			/* lfs_segunlock() can free sp. */
+			sp->vp = NULL;
 			if (!seglocked) {
 				rw_exit(vp->v_uobj.vmobjlock);
 				lfs_release_finfo(fs);
 				lfs_segunlock(fs);
 				rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 			}
-			sp->vp = NULL;
 			goto get_seglock;
 		}
 	

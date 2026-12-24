@@ -1929,7 +1929,15 @@ vcache_reclaim(vnode_t *vp)
 	 */
 	error = vinvalbuf(vp, V_SAVE, NOCRED, l, 0, 0);
 	if (error != 0) {
-		if (wapbl_vphaswapbl(vp))
+		/*
+		 * The transaction holds the changes of other vnodes too.
+		 * Try to write it before giving it up, and leave it alone
+		 * if this vnode has nothing in it.
+		 */
+		if (wapbl_vphaswapbl(vp) && !LIST_EMPTY(&vp->v_dirtyblkhd))
+			(void)VOP_FSYNC(vp, NOCRED, FSYNC_WAIT | FSYNC_RECLAIM,
+			    0, 0);
+		if (wapbl_vphaswapbl(vp) && !LIST_EMPTY(&vp->v_dirtyblkhd))
 			WAPBL_DISCARD(wapbl_vptomp(vp));
 		error = vinvalbuf(vp, 0, NOCRED, l, 0, 0);
 	}

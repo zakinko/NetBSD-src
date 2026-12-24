@@ -994,8 +994,8 @@ cgaccount1(int cg, struct vnode *vp, void *data, int passno)
 	numblks = howmany(fs->fs_size, fs->fs_frag);
 	len = howmany(fs->fs_fpg, fs->fs_frag);
 	base = cgbase(fs, cg) / fs->fs_frag;
-	if (base + len >= numblks)
-		len = numblks - base - 1;
+	if (base + len > numblks)
+		len = numblks - base;
 	loc = 0;
 	if (base < UFS_NDADDR) {
 		for ( ; loc < UFS_NDADDR; loc++) {

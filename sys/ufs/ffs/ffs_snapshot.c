@@ -711,6 +711,10 @@ snapshot_expunge(struct mount *mp, struct vnode *vp, struct fs *copy_fs,
 		}
 		*snaplistsize += 1;
 		error = expunge(vp, xp, copy_fs, fullacct, BLK_NOCOPY);
+		if (xp->i_nlink == 0) {
+			(void)kpause("snaptest", false, MAX(1, hz / 5), NULL);
+			printf("SNAPTEST inode %ju size %ju refs %d\n", (uintmax_t)xp->i_number, (uintmax_t)xp->i_size, vrefcnt(xvp));
+		}
 		if (blkno)
 			db_assign(xp, loc, blkno);
 		if (!error) {

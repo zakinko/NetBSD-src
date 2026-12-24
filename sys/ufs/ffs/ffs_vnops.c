@@ -472,6 +472,8 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		    (flags & FSYNC_NOLOG) != 0)
 			return error;
 		uerror = error;
+		if (error)
+			printf("COUNT ffs_vnops goes on after update %d\n", error);
 
 		/*
 		 * Don't flush the log if the vnode being flushed
@@ -479,6 +481,8 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		 */
 		if (!LIST_EMPTY(&vp->v_dirtyblkhd)) {
 			error = wapbl_flush(mp->mnt_wapbl, 0);
+			if (uerror)
+				printf("COUNT flush after an error: %d\n", error);
 			if (error)
 				return error;
 		}

@@ -274,8 +274,10 @@ ffs_snapshot(struct mount *mp, struct vnode *vp, struct timespec *ctime)
 	 * Record snapshot inode. Since this is the newest snapshot,
 	 * it must be placed at the end of the list.
 	 */
-	if (ip->i_nlink > 0)
+	if (ip->i_nlink > 0) {
 		fs->fs_snapinum[snaploc] = ip->i_number;
+		fs->fs_fmod = 1;
+	}
 
 	mutex_enter(&si->si_lock);
 	if (is_active_snapshot(si, ip))
@@ -370,6 +372,7 @@ out:
 	}
 	if (error) {
 		fs->fs_snapinum[snaploc] = 0;
+		fs->fs_fmod = 1;
 	} else {
 		/*
 		 * As this is the newest list, it is the most inclusive, so
@@ -1409,6 +1412,7 @@ ffs_snapgone(struct vnode *vp)
 			fs->fs_snapinum[snaploc - 1] = fs->fs_snapinum[snaploc];
 		}
 		fs->fs_snapinum[snaploc - 1] = 0;
+		fs->fs_fmod = 1;
 	}
 	si->si_gen++;
 	mutex_exit(&si->si_lock);
@@ -1739,29 +1743,33 @@ ffs_snapshot_mount(struct mount *mp)
 	/*
 	 * Process each snapshot listed in the superblock.
 	 */
-	vp = NULL;
 	mutex_enter(&si->si_lock);
 	for (snaploc = 0; snaploc < FSMAXSNAP; snaploc++) {
 		if (fs->fs_snapinum[snaploc] == 0)
 			break;
-		if ((error = VFS_VGET(mp, fs->fs_snapinum[snaploc],
-		    LK_EXCLUSIVE, &vp)) != 0) {
+		error = VFS_VGET(mp, fs->fs_snapinum[snaploc],
+		    LK_EXCLUSIVE, &vp);
+		if (error != 0 && error != ENOENT) {
 			printf("ffs_snapshot_mount: vget failed %d\n", error);
 			continue;
 		}
-		ip = VTOI(vp);
-		if ((ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
+		ip = error ? NULL : VTOI(vp);
+		if (ip == NULL || is_active_snapshot(si, ip) ||
+		    (ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
 		    SF_SNAPSHOT) {
-			printf("ffs_snapshot_mount: non-snapshot inode %d\n",
-			    fs->fs_snapinum[snaploc]);
-			vput(vp);
-			vp = NULL;
+			printf("ffs_snapshot_mount: %s inode %d\n",
+			    ip == NULL ? "unallocated" :
+			    is_active_snapshot(si, ip) ? "duplicate" :
+			    "non-snapshot", fs->fs_snapinum[snaploc]);
+			if (ip != NULL)
+				vput(vp);
 			for (loc = snaploc + 1; loc < FSMAXSNAP; loc++) {
 				if (fs->fs_snapinum[loc] == 0)
 					break;
 				fs->fs_snapinum[loc - 1] = fs->fs_snapinum[loc];
 			}
 			fs->fs_snapinum[loc - 1] = 0;
+			fs->fs_fmod = 1;
 			snaploc--;
 			continue;
 		}
@@ -1803,18 +1811,14 @@ ffs_snapshot_mount(struct mount *mp)
 		/*
 		 * Link it onto the active snapshot list.
 		 */
-		if (is_active_snapshot(si, ip))
-			panic("ffs_snapshot_mount: %"PRIu64" already on list",
-			    ip->i_number);
-		else
-			TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
+		TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
 		vp->v_vflag |= VV_SYSTEM;
 		VOP_UNLOCK(vp);
 	}
 	/*
 	 * No usable snapshots found.
 	 */
-	if (vp == NULL) {
+	if (TAILQ_EMPTY(&si->si_snapshots)) {
 		mutex_exit(&si->si_lock);
 		return;
 	}

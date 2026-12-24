@@ -115,6 +115,7 @@ static int mapacct(struct vnode *, void *, int, int, struct fs *,
     daddr_t, int);
 
 static int ffs_copyonwrite(void *, struct buf *, bool);
+static int cowfsblk(struct vnode *, struct buf *, daddr_t, void *);
 static int snapblkaddr(struct vnode *, daddr_t, daddr_t *);
 static int rwfsblk(struct vnode *, int, void *, daddr_t);
 static int wrsnapblk(struct vnode *, void *, daddr_t);
@@ -1942,19 +1943,50 @@ ffs_snapshot_unmount(struct mount *mp)
 }
 
 /*
- * Check for need to copy block that is about to be written,
- * copying the block if necessary.
+ * Check for need to copy the blocks that are about to be written,
+ * copying them if necessary.  A clustered write covers more than one.
  */
 static int
 ffs_copyonwrite(void *v, struct buf *bp, bool data_valid)
 {
+	struct vnode *devvp = v;
+	struct fs *fs = VFSTOUFS(spec_node_getmountedfs(devvp))->um_fs;
+	void *data = NULL;
+	daddr_t blkno, first, lbn, last;
+	int error;
+
+	/* Do not go past the end of the file system. */
+	blkno = MIN(bp->b_blkno + howmany(bp->b_bcount, DEV_BSIZE),
+	    FFS_FSBTODB(fs, fs->fs_size));
+	if (bp->b_blkno >= blkno)
+		return 0;
+	first = ffs_fragstoblks(fs, FFS_DBTOFSB(fs, bp->b_blkno));
+	last = ffs_fragstoblks(fs, FFS_DBTOFSB(fs, blkno - 1));
+	if (data_valid && first == last && bp->b_bcount == fs->fs_bsize)
+		data = bp->b_data;
+
+	for (lbn = first; lbn <= last; lbn++) {
+		error = cowfsblk(devvp, bp, lbn, data);
+		if (error)
+			return error;
+	}
+	return 0;
+}
+
+/*
+ * Copy one block to the snapshots that need it.  The old contents are
+ * in saved_data, or have to be read if it is NULL.
+ */
+static int
+cowfsblk(struct vnode *devvp, struct buf *bp, daddr_t lbn, void *saved_data)
+{
 	struct fs *fs;
 	struct inode *ip;
-	struct vnode *devvp = v, *vp = NULL;
+	struct vnode *vp = NULL;
 	struct mount *mp = spec_node_getmountedfs(devvp);
 	struct snap_info *si;
-	void *saved_data = NULL;
-	daddr_t lbn, blkno, *snapblklist;
+	void *data = saved_data;
+	daddr_t blkno, *snapblklist;
 	uint32_t gen;
 	int lower, upper, mid, snapshot_locked = 0, error = 0;
 
@@ -1969,16 +2001,11 @@ ffs_copyonwrite(void *v, struct buf *bp, bool data_valid)
 		return 0;
 	}
 	/*
-	 * First check to see if it is after the file system,
-	 * in the journal or in the preallocated list.
+	 * First check to see if it is in the journal or in the
+	 * preallocated list.
 	 * By doing these checks we avoid several potential deadlocks.
 	 */
 	fs = ip->i_fs;
-	lbn = ffs_fragstoblks(fs, FFS_DBTOFSB(fs, bp->b_blkno));
-	if (bp->b_blkno >= FFS_FSBTODB(fs, fs->fs_size)) {
-		mutex_exit(&si->si_lock);
-		return 0;
-	}
 	if ((fs->fs_flags & FS_DOWAPBL) &&
 	    fs->fs_journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM) {
 		off_t blk_off, log_start, log_end;
@@ -1987,7 +2014,7 @@ ffs_copyonwrite(void *v, struct buf *bp, bool data_valid)
 		    fs->fs_journallocs[UFS_WAPBL_INFS_BLKSZ];
 		log_end = log_start + fs->fs_journallocs[UFS_WAPBL_INFS_COUNT] *
 		    fs->fs_journallocs[UFS_WAPBL_INFS_BLKSZ];
-		blk_off = dbtob(bp->b_blkno);
+		blk_off = ffs_lblktosize(fs, lbn);
 		if (blk_off >= log_start && blk_off < log_end) {
 			mutex_exit(&si->si_lock);
 			return 0;
@@ -2021,8 +2048,6 @@ ffs_copyonwrite(void *v, struct buf *bp, bool data_valid)
 		si->si_owner = curlwp;
 		snapshot_locked = 1;
 	 }
-	 if (data_valid && bp->b_bcount == fs->fs_bsize)
-		saved_data = bp->b_data;
 retry:
 	gen = si->si_gen;
 	TAILQ_FOREACH(ip, &si->si_snapshots, i_nextsnap) {
@@ -2117,7 +2142,7 @@ retry:
 		mutex_exit(&si->si_snaplock);
 	} else
 		mutex_exit(&si->si_lock);
-	if (saved_data && saved_data != bp->b_data)
+	if (saved_data != data)
 		free(saved_data, M_UFSMNT);
 	return error;
 }

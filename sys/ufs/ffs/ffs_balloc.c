@@ -255,8 +255,10 @@ ffs_balloc_ufs1(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 			if (bpp != NULL) {
 				error = ffs_getblk(vp, lbn, FFS_FSBTODB(fs, newb),
 				    nsize, (flags & B_CLRBUF) != 0, bpp);
-				if (error)
+				if (error) {
+					ffs_unalloc(ip, newb, nsize, cred);
 					return error;
+				}
 			}
 		}
 		ip->i_ffs1_db[lbn] = ufs_rw32((u_int32_t)newb, needswap);
@@ -649,8 +651,10 @@ ffs_balloc_ufs2(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 				return (error);
 			error = ffs_getblk(vp, -1 - lbn, FFS_FSBTODB(fs, newb),
 			    nsize, (flags & B_CLRBUF) != 0, &bp);
-			if (error)
+			if (error) {
+				ffs_unalloc(ip, newb, nsize, cred);
 				return error;
+			}
 		}
 		dp->di_extb[lbn] = ufs_rw64(FFS_DBTOFSB(fs, bp->b_blkno),
 		    needswap);
@@ -775,8 +779,10 @@ ffs_balloc_ufs2(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 			if (bpp != NULL) {
 				error = ffs_getblk(vp, lbn, FFS_FSBTODB(fs, newb),
 				    nsize, (flags & B_CLRBUF) != 0, bpp);
-				if (error)
+				if (error) {
+					ffs_unalloc(ip, newb, nsize, cred);
 					return error;
+				}
 			}
 		}
 		ip->i_ffs2_db[lbn] = ufs_rw64(newb, needswap);

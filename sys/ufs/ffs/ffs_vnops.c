@@ -414,7 +414,7 @@ out:
 int
 ffs_full_fsync(struct vnode *vp, int flags)
 {
-	int error, i, uflags;
+	int error, allerror = 0, i, uflags;
 
 	KASSERT(vp->v_tag == VT_UFS);
 	KASSERT(VTOI(vp) != NULL);
@@ -439,8 +439,10 @@ ffs_full_fsync(struct vnode *vp, int flags)
 				pflags |= PGO_SYNCIO;
 			rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 			error = VOP_PUTPAGES(vp, 0, 0, pflags);
-			if (error)
+			/* The log has changes of others, write it anyway. */
+			if (error && (flags & FSYNC_RECLAIM) == 0)
 				return error;
+			allerror = error;
 		}
 
 		/*
@@ -462,8 +464,11 @@ ffs_full_fsync(struct vnode *vp, int flags)
 		} else {
 			error = 0;
 		}
-		if (error || (flags & FSYNC_NOLOG) != 0)
-			return error;
+		if (error && !allerror)
+			allerror = error;
+		if ((error && (flags & FSYNC_RECLAIM) == 0) ||
+		    (flags & FSYNC_NOLOG) != 0)
+			return allerror;
 
 		/*
 		 * Don't flush the log if the vnode being flushed
@@ -482,7 +487,7 @@ ffs_full_fsync(struct vnode *vp, int flags)
 			mutex_exit(vp->v_interlock);
 		}
 
-		return error;
+		return allerror;
 	}
 #endif /* WAPBL */
 

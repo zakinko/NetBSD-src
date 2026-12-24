@@ -634,6 +634,41 @@ lfs_skip_superblock(struct lfs *fs, daddr_t *offsetp)
 }
 
 /*
+ * See that what a segment summary counts lies within the summary, and that
+ * the inode numbers and the block lengths in it are possible ones.
+ */
+static bool
+check_segsum(struct lfs *fs, SEGSUM *ssp)
+{
+	FINFO *fip;
+	size_t left, need;
+	unsigned int i;
+
+	left = lfs_sb_getsumsize(fs) - SEGSUM_SIZE(fs);
+	need = howmany(lfs_ss_getninos(fs, ssp), LFS_INOPB(fs)) *
+	    IINFOSIZE(fs);
+	if (need > left)
+		return false;
+	left -= need;
+
+	fip = SEGSUM_FINFOBASE(fs, ssp);
+	for (i = 0; i < lfs_ss_getnfinfo(fs, ssp); i++) {
+		if (left < FINFOSIZE(fs))
+			return false;
+		left -= FINFOSIZE(fs);
+		if (lfs_fi_getino(fs, fip) < LFS_IFILE_INUM ||
+		    lfs_fi_getnblocks(fs, fip) == 0 ||
+		    lfs_fi_getnblocks(fs, fip) > left / LFS_BLKPTRSIZE(fs) ||
+		    lfs_fi_getlastlength(fs, fip) == 0 ||
+		    lfs_fi_getlastlength(fs, fip) > lfs_sb_getbsize(fs))
+			return false;
+		left -= lfs_fi_getnblocks(fs, fip) * LFS_BLKPTRSIZE(fs);
+		fip = NEXT_FINFO(fs, fip);
+	}
+	return true;
+}
+
+/*
  * Read the partial segment at offset.
  *
  * If finfo_func and ino_func are both NULL, check the summary
@@ -763,24 +798,12 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 		}
 	}
 	
-#ifdef DIAGNOSTIC
-	if (lfs_ss_getnfinfo(fs, ssp) > lfs_sb_getssize(fs) / lfs_sb_getfsize(fs)) {
-		printf("At offset 0x%jx, nfinfo %jd > max frags %jd\n",
-		       (intmax_t)offset,
-		       (intmax_t)lfs_ss_getnfinfo(fs, ssp),
-		       (intmax_t)lfs_sb_getssize(fs) / lfs_sb_getfsize(fs));
+	if (!check_segsum(fs, ssp)) {
+		DLOG((DLOG_RF, "Bad counts at 0x%" PRIx64 "\n", offset));
+		offset = -1;
+		error = EIO;
+		goto err;
 	}
-#endif
-	KASSERT(lfs_ss_getnfinfo(fs, ssp) <= lfs_sb_getssize(fs) / lfs_sb_getfsize(fs));
-#ifdef DIAGNOSTIC
-	if (lfs_ss_getnfinfo(fs, ssp) > lfs_sb_getfsize(fs) / sizeof(FINFO32)) {
-		printf("At offset 0x%jx, nfinfo %jd > max entries %jd\n",
-		       (intmax_t)offset,
-		       (intmax_t)lfs_ss_getnfinfo(fs, ssp),
-		       (intmax_t)lfs_sb_getssize(fs) / lfs_sb_getfsize(fs));
-	}
-#endif
-	KASSERT(lfs_ss_getnfinfo(fs, ssp) <= lfs_sb_getfsize(fs) / sizeof(FINFO32));
 
 	if (pseg_flags)
 		*pseg_flags = lfs_ss_getflags(fs, ssp);
@@ -821,6 +844,15 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			continue;
 		}
 		
+		if (i >= lfs_ss_getnfinfo(fs, ssp)) {
+			/* An inode block is not where the summary says */
+			DLOG((DLOG_RF, "Bad inode address at 0x%" PRIx64 "\n",
+			    offset));
+			offset = -1;
+			error = EIO;
+			goto err;
+		}
+
 		/* File block */
 		size = lfs_sb_getbsize(fs);
 		if (flags & CKSEG_CKSUM) {

@@ -284,7 +284,6 @@ ffs_snapshot(struct mount *mp, struct vnode *vp, struct timespec *ctime)
 	if (is_active_snapshot(si, ip))
 		panic("ffs_snapshot: %"PRIu64" already on list", ip->i_number);
 	TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
-	printf("BUFLOST made snapshot %ju\n", (uintmax_t)ip->i_number);
 	if (TAILQ_FIRST(&si->si_snapshots) == ip) {
 		/*
 		 * If this is the first snapshot on this filesystem, put the
@@ -1893,7 +1892,7 @@ ffs_snapshot_unmount(struct mount *mp)
 	struct vnode *vp = NULL;
 	struct snap_info *si;
 
-	printf("T SNAPLEAK balloc frag %lu full %lu copy frag %lu full %lu bytes %lu\n",
+	printf("BUFLOST leak balloc frag %lu full %lu copy frag %lu full %lu bytes %lu\n",
 	    snapleak[0][0], snapleak[0][1], snapleak[1][0], snapleak[1][1], snapleak[2][0]);
 	si = VFSTOUFS(mp)->um_snapinfo;
 	mutex_enter(&si->si_lock);

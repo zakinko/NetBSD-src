@@ -324,7 +324,7 @@ ffs_balloc_ufs1(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 			brelse(bp, 0);
 			continue;
 		}
-		if (fscow_run(bp, true) != 0) {
+		if ((error = fscow_run(bp, true)) != 0) {
 			brelse(bp, 0);
 			goto fail;
 		}
@@ -385,7 +385,7 @@ ffs_balloc_ufs1(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 	 */
 
 	if (nb == 0) {
-		if (fscow_run(bp, true) != 0) {
+		if ((error = fscow_run(bp, true)) != 0) {
 			brelse(bp, 0);
 			goto fail;
 		}
@@ -844,7 +844,7 @@ ffs_balloc_ufs2(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 			brelse(bp, 0);
 			continue;
 		}
-		if (fscow_run(bp, true) != 0) {
+		if ((error = fscow_run(bp, true)) != 0) {
 			brelse(bp, 0);
 			goto fail;
 		}
@@ -905,7 +905,7 @@ ffs_balloc_ufs2(struct vnode *vp, off_t off, int size, kauth_cred_t cred,
 	 */
 
 	if (nb == 0) {
-		if (fscow_run(bp, true) != 0) {
+		if ((error = fscow_run(bp, true)) != 0) {
 			brelse(bp, 0);
 			goto fail;
 		}

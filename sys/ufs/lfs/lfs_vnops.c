@@ -1536,7 +1536,16 @@ lfs_strategy(void *v)
 				      (unsigned long long) ip->i_number,
 				      bp->b_lblkno));
 				mutex_enter(&lfs_lock);
-				if (LFS_SEGLOCK_HELD(fs) && fs->lfs_iocount) {
+				if (LFS_SEGLOCK_HELD(fs) &&
+				    fs->lfs_iocount == 0) {
+					/*
+					 * All we wrote is on disk, as in
+					 * lfs_auto_segclean().  Waiting for
+					 * the seglock here would never end.
+					 */
+					mutex_exit(&lfs_lock);
+					break;
+				} else if (LFS_SEGLOCK_HELD(fs)) {
 					/*
 					 * Cleaner can't wait for itself.
 					 * Instead, wait for the blocks

@@ -137,7 +137,9 @@ lfs_setup_resblks(struct lfs *fs)
 	}
 
 	/*
-	 * Initialize pools for small types (XXX is BPP small?)
+	 * Initialize pools for small types.  BPP is not small when both
+	 * the summary and the segment are large, so let pool_init() choose
+	 * an allocator that fits it.
 	 */
 	pool_init(&fs->lfs_clpool, sizeof(struct lfs_cluster), 0, 0, 0,
 		"lfsclpl", &pool_allocator_nointr, IPL_NONE);
@@ -147,7 +149,7 @@ lfs_setup_resblks(struct lfs *fs)
 	maxbpp = ((lfs_sb_getsumsize(fs) - SEGSUM_SIZE(fs)) / sizeof(int32_t) + 2);
 	maxbpp = MIN(maxbpp, lfs_segsize(fs) / lfs_sb_getfsize(fs) + 2);
 	pool_init(&fs->lfs_bpppool, maxbpp * sizeof(struct buf *), 0, 0, 0,
-		"lfsbpppl", &pool_allocator_nointr, IPL_NONE);
+		"lfsbpppl", NULL, IPL_NONE);
 }
 
 void

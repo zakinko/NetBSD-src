@@ -2195,6 +2195,8 @@ int
 wapbl_register_deallocation(struct wapbl *wl, daddr_t blk, int len, bool force,
     void **cookiep)
 {
+	static struct timeval lasttime;
+	static const struct timeval interval = { .tv_sec = 10 };
 	struct wapbl_dealloc *wd;
 	int error = 0;
 
@@ -2217,10 +2219,11 @@ wapbl_register_deallocation(struct wapbl *wl, daddr_t blk, int len, bool force,
 		 * many times, this could overflow maximum transaction size
 		 * and panic later.
 		 */
-		printf("%s: forced dealloc registration over limit:"
-		    " %d >= %d\n",
-		    wl->wl_mount->mnt_stat.f_mntonname,
-		    wl->wl_dealloccnt, wl->wl_dealloclim);
+		if (ratecheck(&lasttime, &interval))
+			printf("%s: forced dealloc registration over limit:"
+			    " %d >= %d\n",
+			    wl->wl_mount->mnt_stat.f_mntonname,
+			    wl->wl_dealloccnt, wl->wl_dealloclim);
 	}
 
 	wl->wl_dealloccnt++;

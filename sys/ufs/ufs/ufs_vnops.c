@@ -128,6 +128,7 @@ __CTASSERT(LFS_MAXNAMLEN == FFS_MAXNAMLEN);
 static int ufs_chmod(struct vnode *, int, kauth_cred_t, struct lwp *);
 static int ufs_chown(struct vnode *, uid_t, gid_t, kauth_cred_t,
     struct lwp *);
+static bool ufs_empty_snapshot(struct vnode *);
 static int ufs_makeinode(struct vattr *, struct vnode *,
     const struct ufs_lookup_results *, struct vnode **, struct componentname *);
 
@@ -819,6 +820,47 @@ ufs_chown(struct vnode *vp, uid_t uid, gid_t gid, kauth_cred_t cred,
 	return 0;
 }
 
+/*
+ * Free the blocks of a snapshot before its name is removed.
+ *
+ * The name can only go after the directory block has been copied to the
+ * snapshots.  If they have used up the file system there is no space for
+ * that, and no way to get some.  After a crash in between, an empty file
+ * is left.
+ */
+static bool
+ufs_empty_snapshot(struct vnode *vp)
+{
+	struct inode *ip = VTOI(vp);
+	struct mount *mp = vp->v_mount;
+	int error;
+
+	if ((ip->i_flags & SF_SNAPSHOT) == 0 || ip->i_nlink != 1 ||
+	    ip->i_size == 0)
+		return false;
+
+	/*
+	 * Not if it is in use.  One reference is ours, the other one is that
+	 * of the list of active snapshots, which UFS_SNAPGONE() drops.
+	 */
+	if (vrefcnt(vp) > 2)
+		return false;
+
+	/*
+	 * UFS_SNAPGONE() drops that reference, and UFS_TRUNCATE() takes the
+	 * snapshot off the list.  Nothing may fail in between.
+	 */
+	error = UFS_WAPBL_BEGIN(mp);
+	if (error)
+		return false;
+	UFS_SNAPGONE(vp);
+	error = UFS_TRUNCATE(vp, 0, IO_NORMAL, NOCRED);
+	UFS_WAPBL_END(mp);
+	if (error == 0 || error == EAGAIN)
+		error = ufs_truncate_all(vp);
+	return error == 0;
+}
+
 int
 ufs_remove(void *v)
 {
@@ -864,6 +906,14 @@ ufs_remove(void *v)
 			error = ufs_dirremove(dvp, ulr,
 					      ip, ap->a_cnp->cn_flags, 0);
 			UFS_WAPBL_END(mp);
+			if (error == ENOSPC && ufs_empty_snapshot(vp)) {
+				error = UFS_WAPBL_BEGIN(mp);
+				if (error == 0) {
+					error = ufs_dirremove(dvp, ulr,
+					    ip, ap->a_cnp->cn_flags, 0);
+					UFS_WAPBL_END(mp);
+				}
+			}
 			if (error == 0) {
 				ap->ctx_vp_new_nlink = ip->i_nlink;
 			}

@@ -387,9 +387,11 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 		/*
 		 * When truncating a regular file down to a non-block-aligned
 		 * size, we must zero the part of last block which is past
-		 * the new EOF.  We must synchronously flush the zeroed pages
-		 * to disk since the new pages will be invalidated as soon
-		 * as we inform the VM system of the new, smaller size.
+		 * the new EOF.  The pages past it need not go to disk, since
+		 * ulfs_balloc_range() has made the whole block dirty and it
+		 * will be written again with its new size.  Flushing them here
+		 * would write and clean the block at its old size, and nothing
+		 * would then correct the block count of the inode.
 		 * We must do this before acquiring the GLOCK, since fetching
 		 * the pages will acquire the GLOCK internally.
 		 * So there is a window where another thread could see a whole
@@ -410,18 +412,6 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 		eoz = MIN(lfs_lblktosize(fs, xlbn) + size, osize);
 		ubc_zerorange(&ovp->v_uobj, length, eoz - length,
 		    UBC_VNODE_FLAGS(ovp));
-		if (round_page(eoz) > round_page(length)) {
-			rw_enter(ovp->v_uobj.vmobjlock, RW_WRITER);
-			error = VOP_PUTPAGES(ovp, round_page(length),
-			    round_page(eoz),
-			    PGO_CLEANIT | PGO_DEACTIVATE |
-			    ((ioflag & IO_SYNC) ? PGO_SYNCIO : 0));
-			if (error) {
-				lfs_reserve(fs, ovp, NULL,
-					    -lfs_btofsb(fs, (2 * ULFS_NIADDR + 3) << lfs_sb_getbshift(fs)));
-				goto errout;
-			}
-		}
 	}
 
 	genfs_node_wrlock(ovp);

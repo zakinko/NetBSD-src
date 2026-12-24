@@ -205,7 +205,16 @@ lfs_vflush(struct vnode *vp)
 	KASSERT(mutex_owned(vp->v_interlock) == false);
 	KASSERT(mutex_owned(&lfs_lock) == false);
 	KASSERT(mutex_owned(&bufcache_lock) == false);
-	KASSERT(!(ip->i_state & IN_CLEANING));
+
+	/*
+	 * Let the cleaner finish with this vnode.  It will not come back
+	 * to it before we are done, since it needs the vnode lock for that,
+	 * and does not wait for it.
+	 */
+	mutex_enter(&lfs_lock);
+	while (ip->i_state & IN_CLEANING)
+		cv_wait(&fs->lfs_cleanercv, &lfs_lock);
+	mutex_exit(&lfs_lock);
 
 	lfs_writer_enter(fs, "vfwriter");
 

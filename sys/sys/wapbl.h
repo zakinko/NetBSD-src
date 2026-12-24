@@ -179,7 +179,8 @@ void	wapbl_unregister_deallocation(struct wapbl *, void *);
 
 /*
  * Returns EAGAIN if a long operation that needs this many bytes more in
- * the log has to be continued in the next transaction.
+ * the log has to be continued in the next transaction, and EFBIG if that
+ * may not have the space either.
  */
 int	wapbl_check_space(struct wapbl *, size_t);
 

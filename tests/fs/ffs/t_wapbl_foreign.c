@@ -100,7 +100,7 @@ mount_ro_then_rw(void)
 	return rump_sys_unmount(MNT, 0) == -1 ? errno : 0;
 }
 
-/* Go on without the old log, and crash before the superblock is written. */
+/* Go on without the old log, and crash.  The mount writes the superblock. */
 static int
 force_and_crash(void)
 {
@@ -253,7 +253,9 @@ ATF_TC_BODY(force, tc)
 		sb_io(level, &fs, true);
 
 		ATF_REQUIRE_EQ(in_rump(force_and_crash), 0);
-		ATF_CHECK_EQ(in_rump(mount_rw), EFTYPE);
+		sb_io(level, &fs, false);
+		ATF_CHECK_EQ(fs.fs_flags & FS_DOWAPBL, 0);
+		ATF_CHECK_EQ(in_rump(mount_rw), 0);
 
 		/* That directory may be there or not, start again. */
 		make_fs(level);

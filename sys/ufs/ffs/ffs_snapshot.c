@@ -1170,11 +1170,13 @@ indiracct(struct vnode *snapvp, struct vnode *cancelvp, int level,
 	/*
 	 * We have to expand bread here since it will deadlock looking
 	 * up the block number for any blocks that are not in the cache.
+	 * The block is only read. Don't use ffs_getblk(), it would copy
+	 * the block to older snapshots, and we have no transaction here.
 	 */
-	error = ffs_getblk(cancelvp, lbn, FFS_FSBTODB(fs, blkno), fs->fs_bsize,
-	    false, &bp);
-	if (error)
-		return error;
+	bp = getblk(cancelvp, lbn, fs->fs_bsize, 0, 0);
+	if (bp == NULL)
+		return ENOMEM;
+	bp->b_blkno = FFS_FSBTODB(fs, blkno);
 	if ((bp->b_oflags & (BO_DONE | BO_DELWRI)) == 0 && (error =
 	    rwfsblk(bp->b_vp, B_READ, bp->b_data, ffs_fragstoblks(fs, blkno)))) {
 		brelse(bp, 0);
@@ -1746,29 +1748,33 @@ ffs_snapshot_mount(struct mount *mp)
 	/*
 	 * Process each snapshot listed in the superblock.
 	 */
-	vp = NULL;
 	mutex_enter(&si->si_lock);
 	for (snaploc = 0; snaploc < FSMAXSNAP; snaploc++) {
 		if (fs->fs_snapinum[snaploc] == 0)
 			break;
-		if ((error = VFS_VGET(mp, fs->fs_snapinum[snaploc],
-		    LK_EXCLUSIVE, &vp)) != 0) {
+		error = VFS_VGET(mp, fs->fs_snapinum[snaploc],
+		    LK_EXCLUSIVE, &vp);
+		if (error != 0 && error != ENOENT) {
 			printf("ffs_snapshot_mount: vget failed %d\n", error);
 			continue;
 		}
-		ip = VTOI(vp);
-		if ((ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
+		ip = error ? NULL : VTOI(vp);
+		if (ip == NULL || is_active_snapshot(si, ip) ||
+		    (ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
 		    SF_SNAPSHOT) {
-			printf("ffs_snapshot_mount: non-snapshot inode %d\n",
-			    fs->fs_snapinum[snaploc]);
-			vput(vp);
-			vp = NULL;
+			printf("ffs_snapshot_mount: %s inode %d\n",
+			    ip == NULL ? "unallocated" :
+			    is_active_snapshot(si, ip) ? "duplicate" :
+			    "non-snapshot", fs->fs_snapinum[snaploc]);
+			if (ip != NULL)
+				vput(vp);
 			for (loc = snaploc + 1; loc < FSMAXSNAP; loc++) {
 				if (fs->fs_snapinum[loc] == 0)
 					break;
 				fs->fs_snapinum[loc - 1] = fs->fs_snapinum[loc];
 			}
 			fs->fs_snapinum[loc - 1] = 0;
+			fs->fs_fmod = 1;
 			snaploc--;
 			continue;
 		}
@@ -1810,18 +1816,14 @@ ffs_snapshot_mount(struct mount *mp)
 		/*
 		 * Link it onto the active snapshot list.
 		 */
-		if (is_active_snapshot(si, ip))
-			panic("ffs_snapshot_mount: %"PRIu64" already on list",
-			    ip->i_number);
-		else
-			TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
+		TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
 		vp->v_vflag |= VV_SYSTEM;
 		VOP_UNLOCK(vp);
 	}
 	/*
 	 * No usable snapshots found.
 	 */
-	if (vp == NULL) {
+	if (TAILQ_EMPTY(&si->si_snapshots)) {
 		mutex_exit(&si->si_lock);
 		return;
 	}

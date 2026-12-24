@@ -716,10 +716,10 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return EINVAL;
 			}
 #endif
-			fs->fs_ronly = 0;
-			fs->fs_clean =
-			    fs->fs_clean == FS_ISCLEAN ? FS_WASCLEAN : 0;
-			fs->fs_fmod = 1;
+#ifdef FFS_NO_SNAPSHOT
+			if (fs->fs_snapinum[0] != 0)
+				return EINVAL;
+#endif
 #ifdef WAPBL
 			if (fs->fs_flags & FS_DOWAPBL) {
 				const char *nm = mp->mnt_stat.f_mntonname;
@@ -737,14 +737,16 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 					return error;
 				}
 				wapbl_replay_stop(mp->mnt_wapbl_replay);
-				fs->fs_clean = FS_WASCLEAN;
+				fs->fs_clean = FS_ISCLEAN;
 			}
 #endif /* WAPBL */
-			if (fs->fs_snapinum[0] != 0)
+			fs->fs_ronly = 0;
+			fs->fs_clean =
+			    fs->fs_clean == FS_ISCLEAN ? FS_WASCLEAN : 0;
+			fs->fs_fmod = 1;
 #ifndef FFS_NO_SNAPSHOT
+			if (fs->fs_snapinum[0] != 0)
 				ffs_snapshot_mount(mp);
-#else
-				return EINVAL;
 #endif
 		}
 

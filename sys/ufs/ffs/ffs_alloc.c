@@ -105,6 +105,57 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_alloc.c,v 1.175 2026/07/22 14:44:49 hannken Exp 
 #ifdef UVM_PAGE_TRKOWN
 #include <uvm/uvm_object.h>
 #include <uvm/uvm_page.h>
+
+/* DIAGNOSTIC ONLY: remember every cylinder group as it was last changed. */
+#include <sys/kmem.h>
+static struct cgd { char *data; const char *func; int tick; lwpid_t lid; } cgd[4096];
+static void
+cgd_put(struct fs *fs, struct buf *bp, const char *func)
+{
+	struct cg *cgp = (struct cg *)bp->b_data;
+	struct cgd *d;
+
+	if (bp->b_vp == NULL || bp->b_vp->v_type != VBLK || cgp->cg_cgx >= 4096)
+		return;
+	d = &cgd[cgp->cg_cgx];
+	if (d->data == NULL)
+		d->data = kmem_alloc(fs->fs_bsize, KM_SLEEP);
+	memcpy(d->data, cgp, fs->fs_cgsize);
+	d->func = func; d->tick = getticks(); d->lid = curlwp->l_lid;
+}
+static void
+cgd_get(struct fs *fs, struct buf *bp, const char *func)
+{
+	struct cg *cgp = (struct cg *)bp->b_data, *o;
+	struct cgd *d;
+	int i, n = 0;
+
+	if (bp->b_vp == NULL || bp->b_vp->v_type != VBLK || cgp->cg_cgx >= 4096)
+		return;
+	d = &cgd[cgp->cg_cgx];
+	if (d->data == NULL)
+		return;
+	o = (struct cg *)d->data;
+	for (i = cgp->cg_iusedoff; i < cgp->cg_nextfreeoff; i++)
+		if (d->data[i] != ((char *)cgp)[i])
+			n++;
+	if (n == 0)
+		return;
+	printf("CGLOST cg %u bytes %d now %s lid %d; last %s lid %d %d ticks ago; "
+	    "nbfree %d->%d nifree %d->%d flags %x o %x c %x\n", cgp->cg_cgx, n,
+	    func, curlwp->l_lid, d->func, d->lid, getticks() - d->tick,
+	    o->cg_cs.cs_nbfree, cgp->cg_cs.cs_nbfree, o->cg_cs.cs_nifree,
+	    cgp->cg_cs.cs_nifree, bp->b_flags, bp->b_oflags, bp->b_cflags);
+	for (i = cgp->cg_iusedoff, n = 0; i < cgp->cg_nextfreeoff && n < 8; i++)
+		if (d->data[i] != ((char *)cgp)[i]) {
+			printf("CGLOST  off %d (iused %d free %d) %02x->%02x\n", i,
+			    cgp->cg_iusedoff, cgp->cg_freeoff,
+			    d->data[i] & 0xff, ((char *)cgp)[i] & 0xff);
+			n++;
+		}
+	delay(2000000);
+	panic("CGLOST");
+}
 #endif
 
 static daddr_t ffs_alloccg(struct inode *, u_int, daddr_t, int, int, int);
@@ -995,6 +1046,8 @@ ffs_fragextend(struct inode *ip, u_int cg, daddr_t bprev, int osize, int nsize)
 	mutex_exit(&ump->um_lock);
 	error = bread(ip->i_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
 		(int)fs->fs_cgsize, B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error)
 		goto fail;
 	cgp = (struct cg *)bp->b_data;
@@ -1031,6 +1084,7 @@ ffs_fragextend(struct inode *ip, u_int cg, daddr_t bprev, int osize, int nsize)
 	fs->fs_fmod = 1;
 	ACTIVECG_CLR(fs, cg);
 	mutex_exit(&ump->um_lock);
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 	return (bprev);
 
@@ -1070,6 +1124,8 @@ ffs_alloccg(struct inode *ip, u_int cg, daddr_t bpref, int size, int realsize,
 	mutex_exit(&ump->um_lock);
 	error = bread(ip->i_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
 		(int)fs->fs_cgsize, B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error)
 		goto fail;
 	cgp = (struct cg *)bp->b_data;
@@ -1099,6 +1155,7 @@ ffs_alloccg(struct inode *ip, u_int cg, daddr_t bpref, int size, int realsize,
 			    (long)(size - realsize), false);
 		}
 
+		cgd_put(fs, bp, __func__);
 		bdwrite(bp);
 		return (blkno);
 	}
@@ -1132,6 +1189,7 @@ ffs_alloccg(struct inode *ip, u_int cg, daddr_t bpref, int size, int realsize,
 		ufs_add32(cgp->cg_frsum[i], 1, needswap);
 		ACTIVECG_CLR(fs, cg);
 		mutex_exit(&ump->um_lock);
+		cgd_put(fs, bp, __func__);
 		bdwrite(bp);
 		return (blkno);
 	}
@@ -1157,6 +1215,7 @@ ffs_alloccg(struct inode *ip, u_int cg, daddr_t bpref, int size, int realsize,
 	blkno = cgbase(fs, cg) + bno;
 	ACTIVECG_CLR(fs, cg);
 	mutex_exit(&ump->um_lock);
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 	return blkno;
 
@@ -1290,6 +1349,8 @@ ffs_nodealloccg(struct inode *ip, u_int cg, daddr_t ipref, int mode, int realsiz
 retry:
 	error = bread(ip->i_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
 		(int)fs->fs_cgsize, B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error)
 		goto fail;
 	cgp = (struct cg *)bp->b_data;
@@ -1415,9 +1476,12 @@ gotit:
 	mutex_exit(&ump->um_lock);
 	if (ibp != NULL) {
 		bwrite(ibp);
+		cgd_put(fs, bp, __func__);
 		bwrite(bp);
-	} else
+	} else {
+		cgd_put(fs, bp, __func__);
 		bdwrite(bp);
+	}
 	return ((ino_t)(cg * fs->fs_ipg + ipref));
  fail:
 	if (bp != NULL)
@@ -1470,6 +1534,8 @@ ffs_blkalloc_ump(struct ufsmount *ump, daddr_t bno, long size)
 	cg = dtog(fs, bno);
 	error = bread(ump->um_devvp, FFS_FSBTODB(fs, cgtod(fs, cg)),
 		(int)fs->fs_cgsize, B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error) {
 		return error;
 	}
@@ -1543,6 +1609,7 @@ ffs_blkalloc_ump(struct ufsmount *ump, daddr_t bno, long size)
 	fs->fs_fmod = 1;
 	ACTIVECG_CLR(fs, cg);
 	mutex_exit(&ump->um_lock);
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 	return 0;
 }
@@ -1579,6 +1646,8 @@ ffs_blkfree_cg(struct fs *fs, struct vnode *devvp, daddr_t bno, long size)
 
 	error = bread(devvp, cgblkno, (int)fs->fs_cgsize,
 	    B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error) {
 		return;
 	}
@@ -1590,6 +1659,7 @@ ffs_blkfree_cg(struct fs *fs, struct vnode *devvp, daddr_t bno, long size)
 
 	ffs_blkfree_common(ump, fs, dev, bp, bno, size, devvp_is_snapshot);
 
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 }
 
@@ -1856,6 +1926,8 @@ ffs_blkfree_snap(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 
 	error = bread(devvp, cgblkno, (int)fs->fs_cgsize,
 	    B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error) {
 		return;
 	}
@@ -1867,6 +1939,7 @@ ffs_blkfree_snap(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 
 	ffs_blkfree_common(ump, fs, dev, bp, bno, size, devvp_is_snapshot);
 
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 }
 
@@ -2016,6 +2089,8 @@ ffs_freefile(struct mount *mp, ino_t ino, int mode)
 		    (long long)dev, (unsigned long long)ino, fs->fs_fsmnt);
 	error = bread(devvp, cgbno, (int)fs->fs_cgsize,
 	    B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error) {
 		return (error);
 	}
@@ -2027,6 +2102,7 @@ ffs_freefile(struct mount *mp, ino_t ino, int mode)
 
 	ffs_freefile_common(ump, fs, dev, bp, ino, mode, false);
 
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 
 	return 0;
@@ -2055,6 +2131,8 @@ ffs_freefile_snap(struct fs *fs, struct vnode *devvp, ino_t ino, int mode)
 		    fs->fs_fsmnt);
 	error = bread(devvp, cgbno, (int)fs->fs_cgsize,
 	    B_MODIFY, &bp);
+	if (error == 0)
+		cgd_get(fs, bp, __func__);
 	if (error) {
 		return (error);
 	}
@@ -2065,6 +2143,7 @@ ffs_freefile_snap(struct fs *fs, struct vnode *devvp, ino_t ino, int mode)
 	}
 	ffs_freefile_common(ump, fs, dev, bp, ino, mode, true);
 
+	cgd_put(fs, bp, __func__);
 	bdwrite(bp);
 
 	return 0;

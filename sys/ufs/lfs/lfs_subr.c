@@ -546,7 +546,11 @@ lfs_segunlock(struct lfs *fs)
 		if (!ckp) {
 			LFS_ENTER_LOG("segunlock_std", __FILE__, __LINE__, 0, 0, curproc->p_pid);
 
+			mutex_enter(&lfs_lock);
 			--fs->lfs_seglock;
+			/* lfs_strategy() waits for this */
+			wakeup(&fs->lfs_seglock);
+			mutex_exit(&lfs_lock);
 		}
 		/*
 		 * We let checkpoints happen asynchronously.  That means
@@ -588,7 +592,11 @@ lfs_segunlock(struct lfs *fs)
 
 			LFS_ENTER_LOG("segunlock_ckp", __FILE__, __LINE__, 0, 0, curproc->p_pid);
 
+			mutex_enter(&lfs_lock);
 			--fs->lfs_seglock;
+			/* lfs_strategy() waits for this */
+			wakeup(&fs->lfs_seglock);
+			mutex_exit(&lfs_lock);
 		}
 		if (do_unmark_dirop)
 			lfs_unmark_dirop(fs);

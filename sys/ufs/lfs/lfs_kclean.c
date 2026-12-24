@@ -112,6 +112,9 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		if (ino == LFS_IFILE_INUM) {
 			/* Check address against superblock */
 			true_addr = lfs_sb_getidaddr(fs);
+		} else if (ino >= LFS_MAXINO(fs)) {
+			/* See the comment in ino_func_checkempty. */
+			continue;
 		} else {
 			/* Not ifile.  Check address against ifile. */
 			LFS_IENTRY(ifp, fs, ino, ibp);
@@ -120,8 +123,6 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		}
 		if (offset != true_addr)
 			continue;
-
-		LFS_ASSERT_MAXINO(fs, ino);
 
 		/* XXX We can use fastvget here! */
 
@@ -185,6 +186,9 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 		if (ino == LFS_IFILE_INUM) {
 			/* Check address against superblock */
 			true_addr = lfs_sb_getidaddr(fs);
+		} else if (ino >= LFS_MAXINO(fs)) {
+			/* See the comment in ino_func_checkempty. */
+			continue;
 		} else {
 			/* Not ifile.  Check address against ifile. */
 			LFS_IENTRY(ifp, fs, ino, ibp);
@@ -196,8 +200,6 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 
 		if (ino == LFS_IFILE_INUM)
 			continue;
-
-		LFS_ASSERT_MAXINO(fs, ino);
 
 		/* XXX We can use fastvget here! */
 
@@ -326,8 +328,11 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 	error = 0;
 	if (ino == LFS_IFILE_INUM)
 		vp = fs->lfs_ivnode;
-	else {
-		LFS_ASSERT_MAXINO(fs, ino);
+	else if (ino >= LFS_MAXINO(fs)) {
+		/* See the comment in ino_func_checkempty. */
+		vp = NULL;
+		error = ESTALE;
+	} else {
 		error = check_clean_list(fs, ino);
 		if (error)
 			vp = NULL;
@@ -428,8 +433,11 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 	error = 0;
 	if (ino == LFS_IFILE_INUM)
 		vp = fs->lfs_ivnode;
-	else {
-		LFS_ASSERT_MAXINO(fs, ino);
+	else if (ino >= LFS_MAXINO(fs)) {
+		/* See the comment in ino_func_checkempty. */
+		vp = NULL;
+		error = ESTALE;
+	} else {
 		error = VFS_VGET(fs->lfs_ivnode->v_mount, ino,
 				 LK_EXCLUSIVE|LK_NOWAIT, &vp);
 	}

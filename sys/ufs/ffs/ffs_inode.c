@@ -595,7 +595,7 @@ out:
 	 * Set length back to old size if deallocation failed. Some indirect
 	 * blocks were deallocated creating a hole, but that is okay.
 	 */
-	if (error == EAGAIN) {
+	if (error) {
 		if (!allerror)
 			allerror = error;
 		length = osize;
@@ -644,6 +644,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	int error = 0, allerror = 0;
 	const int needswap = UFS_FSNEEDSWAP(fs);
 	const int wapbl = (ip->i_ump->um_mountp->mnt_wapbl != NULL);
+	bool changed = false, nospace = false, simple;
 	void *dcookie;
 
 #define RBAP(ip, i) (((ip)->i_ump->um_fstype == UFS1) ? \
@@ -677,9 +678,9 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 	 * explicitly instead of letting bread do everything for us.
 	 */
 	vp = ITOV(ip);
-	error = ffs_getblk(vp, lbn, FFS_NOBLK, fs->fs_bsize, false, &bp);
-	if (error)
-		return error;
+	bp = getblk(vp, lbn, fs->fs_bsize, 0, 0);
+	if (bp == NULL)
+		return ENOMEM;
 
 	if (bp->b_oflags & (BO_DONE | BO_DELWRI)) {
 		/* Braces must be here in case trace evaluates to nothing. */
@@ -695,9 +696,19 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 		BIO_SETPRIO(bp, BPRIO_TIMECRITICAL);
 		VOP_STRATEGY(vp, bp);
 		error = biowait(bp);
-		if (error == 0)
-			error = fscow_run(bp, true);
 	}
+	/*
+	 * Copy the block to the snapshots before it changes.  A block that
+	 * is freed as a whole is not written, and ffs_blkfree() gives it to
+	 * the snapshot that needs it, so do not ask for space here.  That is
+	 * also why the buffer does not come from ffs_getblk().  With a
+	 * log it has to be written if the transaction gets too big.  Below,
+	 * that is dealt with for blocks whose blocks register at most one
+	 * deallocation each.
+	 */
+	simple = level == SINGLE || (level == DOUBLE && vp->v_type == VREG);
+	if (error == 0 && (lastbn >= 0 || (wapbl && !simple)))
+		error = fscow_run(bp, true);
 	if (error) {
 		brelse(bp, 0);
 		return error;
@@ -744,6 +755,22 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			    ip->i_ump->um_mountp,
 			    FFS_FSBTODB(fs, nb), fs->fs_bsize,
 			    &dcookie);
+			if (error && changed && lastbn < 0 && simple) {
+				/*
+				 * To go on in the next transaction this block
+				 * has to be written.  If there is no space to
+				 * copy it first, free the rest now.  That is
+				 * one block of pointers at most.
+				 */
+				if (!nospace)
+					nospace = fscow_run(bp, false) != 0;
+				if (nospace)
+					error =
+					    UFS_WAPBL_REGISTER_DEALLOCATION_FORCE(
+					    ip->i_ump->um_mountp,
+					    FFS_FSBTODB(fs, nb), fs->fs_bsize,
+					    &dcookie);
+			}
 			if (error)
 				goto out;
 		} else {
@@ -776,6 +803,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			    ip->i_number);
 
 		BAP_ASSIGN(ip, i, 0);
+		changed = true;
 		*countp += nblocks;
 	}
 
@@ -802,11 +830,21 @@ out:
  	} else if (lastbn < 0 && error == 0) {
 		/* all freed, release without writing back */
 		brelse(bp, BC_INVAL);
-	} else if (wapbl) {
- 		/* only partially freed, write the updated block */
+	} else if (changed || (wapbl && lastbn >= 0)) {
+		/*
+		 * Only partially freed, write the updated block.  One that
+		 * was to be freed as a whole has not been copied yet.  If
+		 * that fails the snapshots lose the rest of this file, but
+		 * with the old pointers its blocks would be freed twice.
+		 */
+		if (fscow_run(bp, false) != 0)
+			bp->b_flags |= B_COWDONE;
  		error = bwrite(bp);
  		if (!allerror)
  			allerror = error;
+	} else {
+		/* an error before anything was freed */
+		brelse(bp, 0);
 	}
 
 	return (allerror);

@@ -1381,6 +1381,26 @@ restart:
 			mutex_exit(&bufcache_lock);
 			return (error);
 		}
+		if (LFS_IS_MALLOC_BUF(bp)) {
+			/*
+			 * From lfs_markv(), and not written since the file
+			 * has been removed.  It was never in the buffer
+			 * cache, so it must not be released to it.
+			 */
+			mutex_enter(bp->b_objlock);
+			if (bp->b_oflags & BO_DELWRI) {
+				bp->b_oflags &= ~BO_DELWRI;
+				lfs_sb_addavail(fs,
+				    lfs_btofsb(fs, bp->b_bcount));
+				wakeup(&fs->lfs_availsleep);
+			}
+			mutex_exit(bp->b_objlock);
+			LFS_UNLOCK_BUF(bp);
+			mutex_exit(&bufcache_lock);
+			lfs_freebuf(fs, bp);
+			mutex_enter(&bufcache_lock);
+			goto restart;
+		}
 		brelsel(bp, (bp->b_flags & B_GATHERED ?
 			     0 : (BC_INVAL | BC_VFLUSH)));
 	}

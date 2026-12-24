@@ -1063,6 +1063,18 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 		 * and we likely will never finish.
 		 */
 		if (count > lfs_sb_getsegtabsz(fs)) {
+			mutex_enter(vp->v_interlock);
+			LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs)
+				if (!(bp->b_flags & B_GATHERED))
+					printf("TT count %d of %d lbn %jd flags %x"
+					    " cflags %x oflags %x used %d\n", count,
+					    (int)lfs_sb_getsegtabsz(fs),
+					    (intmax_t)bp->b_lblkno, bp->b_flags,
+					    bp->b_cflags, bp->b_oflags,
+					    (int)(sp->cbpp - sp->bpp));
+			mutex_exit(vp->v_interlock);
+		}
+		if (count > 200) {
 #ifdef DEBUG
 			LIST_FOREACH(bp, &fs->lfs_ivnode->v_dirtyblkhd, b_vnbufs) {
 				if (!(bp->b_flags & B_GATHERED)) {

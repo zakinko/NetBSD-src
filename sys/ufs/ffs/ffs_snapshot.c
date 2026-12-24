@@ -114,6 +114,7 @@ static int mapacct(struct vnode *, void *, int, int, struct fs *,
 static int ffs_copyonwrite(void *, struct buf *, bool);
 static int cowfsblk(struct vnode *, struct buf *, daddr_t, void *);
 static int snapshot_readlist(struct vnode *, daddr_t **);
+static bool has_indir(struct vnode *, daddr_t);
 static int snapblkaddr(struct vnode *, daddr_t, daddr_t *);
 static int rwfsblk(struct vnode *, int, void *, daddr_t);
 static int wrsnapblk(struct vnode *, void *, daddr_t);
@@ -1481,8 +1482,18 @@ ffs_snapremove(struct vnode *vp)
 			db_assign(ip, blkno, 0);
 		}
 	}
-	numblks = howmany(ip->i_size, fs->fs_bsize);
+	/*
+	 * The size of a damaged snapshot may be wrong. The marks are in the
+	 * part that maps the file system, and if there are indirect blocks
+	 * the direct ones are complete, see ffs_blksize().
+	 */
+	if (ip->i_size < ffs_lblktosize(fs, UFS_NDADDR) &&
+	    ffs_getib(fs, ip, 0) != 0)
+		ip->i_size = ffs_lblktosize(fs, UFS_NDADDR);
+	numblks = howmany(fs->fs_size, fs->fs_frag);
 	for (blkno = UFS_NDADDR; blkno < numblks; blkno += FFS_NINDIR(fs)) {
+		if (!has_indir(vp, blkno))
+			continue;
 		error = ffs_balloc(vp, ffs_lblktosize(fs, (off_t)blkno),
 		    fs->fs_bsize, l->l_cred, B_METAONLY, &ibp);
 		if (error)
@@ -2165,6 +2176,22 @@ ffs_snapshot_read(struct vnode *vp, struct uio *uio, int ioflag)
 
 	mutex_exit(&si->si_snaplock);
 	return error;
+}
+
+/*
+ * Is there an indirect block that maps this block of a snapshot?
+ */
+static bool
+has_indir(struct vnode *vp, daddr_t lbn)
+{
+	struct indir indirs[UFS_NIADDR + 2];
+	daddr_t bn;
+	int num;
+
+	/* If there is none, the result is -1 or made from in_lbn. */
+	return ufs_getlbns(vp, lbn, indirs, &num) == 0 &&
+	    ufs_bmaparray(vp, indirs[num-1].in_lbn, &bn, NULL, NULL, NULL,
+	    NULL) == 0 && bn > 0;
 }
 
 /*

@@ -996,6 +996,33 @@ lfs_update_iaddr(struct lfs *fs, struct inode *ip, daddr_t ndaddr)
 	}
 }
 
+/*
+ * Wait for another thread to finish with an Ifile block that still has
+ * to be gathered.  lfs_gather() skips busy buffers, and the owner may
+ * need the kernel lock, which we only give up by sleeping.  Return true
+ * if the block was released.
+ */
+static bool
+lfs_wait_ifile(struct lfs *fs)
+{
+	struct buf *bp;
+	int error = EWOULDBLOCK;
+
+	ASSERT_SEGLOCK(fs);
+	mutex_enter(&bufcache_lock);
+	LIST_FOREACH(bp, &fs->lfs_ivnode->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0 &&
+		    (bp->b_cflags & BC_BUSY) != 0) {
+			/* bp may be gone after this; do not touch it */
+			error = bbusy(bp, false, hz, NULL);
+			break;
+		}
+	}
+	mutex_exit(&bufcache_lock);
+
+	return error == EPASSTHROUGH;
+}
+
 int
 lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 {
@@ -1054,7 +1081,9 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 			sp->idp = NULL;
 			lfs_sb_setidaddr(fs, 0x0);
 		}
-		++count;
+		/* A pass that could not gather a busy block does not count. */
+		if (!lfs_wait_ifile(fs))
+			++count;
 		/*
 		 * We might need to gather another block for each
 		 * of the Ifile's segment blocks, if each of the

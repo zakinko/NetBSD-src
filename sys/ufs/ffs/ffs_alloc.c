@@ -287,8 +287,6 @@ ffs_alloc(struct inode *ip, daddr_t lbn, daddr_t bpref, int size,
 	}
 nospace:
 	mutex_exit(&ump->um_lock);
-	ffs_fserr(fs, cred, "file system full");
-	uprintf("\n%s: write failed, file system is full\n", fs->fs_fsmnt);
 	return (ENOSPC);
 }
 
@@ -543,8 +541,6 @@ nospace:
 	/*
 	 * no space available
 	 */
-	ffs_fserr(fs, cred, "file system full");
-	uprintf("\n%s: write failed, file system is full\n", fs->fs_fsmnt);
 	return (ENOSPC);
 }
 

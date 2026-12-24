@@ -614,7 +614,7 @@ lfs_segunlock(struct lfs *fs)
 int
 lfs_cleanerlock(struct lfs *fs)
 {
-	int error;
+	int error = 0;
 	
 	mutex_enter(&lfs_lock);
 	while (fs->lfs_cleanlock) {

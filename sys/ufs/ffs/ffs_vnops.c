@@ -541,6 +541,13 @@ ffs_reclaim(void *v)
 	if ((error = ufs_reclaim(vp)) != 0) {
 		return (error);
 	}
+	if (ip->i_nlink <= 0 && ip->i_mode != 0) {
+		/*
+		 * ufs_inactive() could not free it, so it is left to fsck_ffs.
+		 * The log must not wait for it, wapbl_stop() would fail.
+		 */
+		UFS_WAPBL_UNREGISTER_INODE(mp, ip->i_number, ip->i_mode);
+	}
 	if (ip->i_din.ffs1_din != NULL) {
 		if (ump->um_fstype == UFS1)
 			pool_cache_put(ffs_dinode1_cache, ip->i_din.ffs1_din);

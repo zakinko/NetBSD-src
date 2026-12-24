@@ -1822,6 +1822,23 @@ ffs_blkfree(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 }
 
 /*
+ * Give back what ffs_alloc() has just allocated, before it is used.
+ *
+ * Nothing has been written to it, so the snapshots need not know.
+ */
+void
+ffs_unalloc(struct inode *ip, daddr_t bno, int size, kauth_cred_t cred)
+{
+
+	ffs_blkfree_cg(ip->i_fs, ip->i_devvp, bno, size);
+	DIP_ADD(ip, blocks, -btodb(size));
+	ip->i_flag |= IN_CHANGE | IN_UPDATE;
+#if defined(QUOTA) || defined(QUOTA2)
+	(void)chkdq(ip, -btodb(size), cred, FORCE);
+#endif
+}
+
+/*
  * Free a block or fragment from a snapshot cg copy.
  *
  * The specified block or fragment is placed back in the

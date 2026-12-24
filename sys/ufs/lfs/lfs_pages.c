@@ -603,7 +603,7 @@ retry:
 		if (r < 0) {
 			/* Pages are busy with another process */
 			rw_exit(vp->v_uobj.vmobjlock);
-			error = EDEADLK;
+			error = EDEADLK; printf("TT busy at %d\n", __LINE__);
 			goto out;
 		}
 		if (r > 0) /* Some pages are dirty */
@@ -895,6 +895,8 @@ retry:
 	}
 
 out:;
+	if (error)
+		printf("TT putpages ino %ju off %jx-%jx error %d flags %x\n", (uintmax_t)ip->i_number, (uintmax_t)ap->a_offlo, (uintmax_t)ap->a_offhi, error, ap->a_flags);
 	if (trans_mp)
 		fstrans_done(trans_mp);
 	KASSERT(!rw_write_held(vp->v_uobj.vmobjlock));

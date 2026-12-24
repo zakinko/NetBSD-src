@@ -617,6 +617,8 @@ done:
 	    -lfs_btofsb(fs, (2 * ULFS_NIADDR + 3) << lfs_sb_getbshift(fs)));
 	genfs_node_unlock(ovp);
   errout:
+	if (error || allerror)
+		printf("TT truncate ino %ju to %jd error %d %d\n", (uintmax_t)oip->i_number, (intmax_t)length, error, allerror);
 	oip->i_lfs_hiblk = lfs_lblkno(fs, oip->i_size + lfs_sb_getbsize(fs) - 1) - 1;
 	if (ovp != fs->lfs_ivnode)
 		lfs_segunlock(fs);

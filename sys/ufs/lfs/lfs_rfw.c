@@ -717,6 +717,7 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			DLOG((DLOG_RF, "Sumsum error at 0x%" PRIx64 "\n",
 				offset));
 			offset = -1;
+			error = EIO;
 			goto err;
 		}
 	}
@@ -863,6 +864,7 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			      " (wanted %x got %x)\n",
 			      offset, datasum, foundsum));
 			offset = -1;
+			error = EIO;
 			goto err;
 		}
 	} else {

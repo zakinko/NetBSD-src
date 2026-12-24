@@ -1930,6 +1930,10 @@ vcache_reclaim(vnode_t *vp)
 	error = vinvalbuf(vp, V_SAVE, NOCRED, l, 0, 0);
 	if (error != 0) {
 		if (wapbl_vphaswapbl(vp))
+			printf("COUNT reclaim %s error %d dirty %d\n", vp->v_type == VDIR ? "dir" : "reg", error, !LIST_EMPTY(&vp->v_dirtyblkhd));
+		if (wapbl_vphaswapbl(vp))
+			printf("COUNT discard\n");
+		if (wapbl_vphaswapbl(vp))
 			WAPBL_DISCARD(wapbl_vptomp(vp));
 		error = vinvalbuf(vp, 0, NOCRED, l, 0, 0);
 	}

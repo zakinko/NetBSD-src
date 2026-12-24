@@ -283,8 +283,15 @@ lfs_valloc(struct vnode *pvp, int mode, kauth_cred_t cred,
 		 * lfs_valloc will succeed.
 		 */
 		if ((error = lfs_extend_ifile(fs, cred)) != 0) {
-			/* restore the freelist */
+			/*
+			 * Restore the freelist.  Taking the last inode
+			 * from it cleared the tail as well.
+			 */
 			LFS_PUT_HEADFREE(fs, cip, cbp, *ino);
+			LFS_PUT_TAILFREE(fs, cip, cbp, *ino);
+			LFS_IENTRY(ifp, fs, *ino, bp);
+			lfs_if_setdaddr(fs, ifp, LFS_UNUSED_DADDR);
+			LFS_WRITEIENTRY(ifp, fs, *ino, bp);
 
 			/* unlock and return */
 			lfs_preunlock(fs);

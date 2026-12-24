@@ -914,6 +914,9 @@ restart:
 		if (error)
 			goto exit;
 
+		if (bp->b_flags & B_GATHERED)
+			panic("lfs_vtruncbuf: gathered, malloc %d",
+			    LFS_IS_MALLOC_BUF(bp) != 0);
 		mutex_enter(bp->b_objlock);
 		if (bp->b_oflags & BO_DELWRI) {
 			bp->b_oflags &= ~BO_DELWRI;

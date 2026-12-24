@@ -113,6 +113,7 @@ static int mapacct(struct vnode *, void *, int, int, struct fs *,
 
 static int ffs_copyonwrite(void *, struct buf *, bool);
 static int cowfsblk(struct vnode *, struct buf *, daddr_t, void *);
+static int snapshot_readlist(struct vnode *, daddr_t **);
 static int snapblkaddr(struct vnode *, daddr_t, daddr_t *);
 static int rwfsblk(struct vnode *, int, void *, daddr_t);
 static int wrsnapblk(struct vnode *, void *, daddr_t);
@@ -1711,6 +1712,48 @@ retry:
 }
 
 /*
+ * Read the list of preallocated blocks from the end of a snapshot.
+ */
+static int
+snapshot_readlist(struct vnode *vp, daddr_t **snaplist)
+{
+	struct fs *fs = VTOI(vp)->i_fs;
+	const int ns __unused = UFS_FSNEEDSWAP(fs);
+	const daddr_t numblks = howmany(fs->fs_size, fs->fs_frag);
+	const off_t listoff = ffs_lblktosize(fs, numblks);
+	daddr_t i, size, *list;
+	int error;
+
+	error = vn_rdwr(UIO_READ, vp, (void *)&size, sizeof(size), listoff,
+	    UIO_SYSSPACE, IO_NODELOCKED|IO_UNIT|IO_ALTSEMANTICS,
+	    curlwp->l_cred, NULL, NULL);
+	if (error)
+		return error;
+	/*
+	 * The entries are blocks of this file system, all different, and
+	 * vn_rdwr() takes the length as an int. The file ends with the
+	 * list, see snapshot_expunge_snap(), and expunge() relies on that.
+	 */
+	size = ufs_rw64(size, ns);
+	if (size < 1 || size > numblks ||
+	    size > (daddr_t)(INT_MAX / sizeof(*list)) ||
+	    VTOI(vp)->i_size != listoff + size * sizeof(*list))
+		return EINVAL;
+	list = malloc(size * sizeof(*list), M_UFSMNT, M_WAITOK);
+	error = vn_rdwr(UIO_READ, vp, (void *)list, size * sizeof(*list),
+	    listoff, UIO_SYSSPACE, IO_NODELOCKED|IO_UNIT|IO_ALTSEMANTICS,
+	    curlwp->l_cred, NULL, NULL);
+	if (error) {
+		free(list, M_UFSMNT);
+		return error;
+	}
+	for (i = 0; i < size; i++)
+		list[i] = ufs_rw64(list[i], ns);
+	*snaplist = list;
+	return 0;
+}
+
+/*
  * Associate snapshot files when mounting.
  */
 void
@@ -1718,12 +1761,11 @@ ffs_snapshot_mount(struct mount *mp)
 {
 	struct vnode *devvp = VFSTOUFS(mp)->um_devvp;
 	struct fs *fs = VFSTOUFS(mp)->um_fs;
-	struct lwp *l = curlwp;
-	struct vnode *vp;
+	struct vnode *vp, *badvp[FSMAXSNAP];
 	struct inode *ip, *xp;
 	struct snap_info *si;
-	daddr_t snaplistsize, *snapblklist;
-	int i, error, ns __unused, snaploc, loc;
+	const char *reason;
+	int error, snaploc, loc, nbad = 0;
 
 	/*
 	 * No persistent snapshots on apple ufs file systems.
@@ -1732,7 +1774,6 @@ ffs_snapshot_mount(struct mount *mp)
 		return;
 
 	si = VFSTOUFS(mp)->um_snapinfo;
-	ns = UFS_FSNEEDSWAP(fs);
 	/*
 	 * XXX The following needs to be set before ffs_truncate or
 	 * VOP_READ can be called.
@@ -1752,15 +1793,36 @@ ffs_snapshot_mount(struct mount *mp)
 			continue;
 		}
 		ip = error ? NULL : VTOI(vp);
-		if (ip == NULL || is_active_snapshot(si, ip) ||
-		    (ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
-		    SF_SNAPSHOT) {
+		if (ip == NULL)
+			reason = "unallocated";
+		else if (is_active_snapshot(si, ip))
+			reason = "duplicate";
+		else if ((ip->i_flags & (SF_SNAPSHOT | SF_SNAPINVAL)) !=
+		    SF_SNAPSHOT)
+			reason = "non-snapshot";
+		else if ((error = snapshot_readlist(vp,
+		    &ip->i_snapblklist)) != 0) {
+			/*
+			 * Without its list the snapshot can't be used, and
+			 * from now on it misses copies. Don't take it for
+			 * a good one later.
+			 */
+			printf("ffs_snapshot_mount: block list error %d\n",
+			    error);
+			reason = "damaged";
+			ip->i_flags |= SF_SNAPINVAL;
+			DIP_ASSIGN(ip, flags, ip->i_flags);
+			ip->i_flag |= IN_CHANGE | IN_UPDATE;
+			(void)ffs_update(vp, NULL, NULL, UPDATE_WAIT);
+		} else
+			reason = NULL;
+		if (reason != NULL) {
 			printf("ffs_snapshot_mount: %s inode %d\n",
-			    ip == NULL ? "unallocated" :
-			    is_active_snapshot(si, ip) ? "duplicate" :
-			    "non-snapshot", fs->fs_snapinum[snaploc]);
-			if (ip != NULL)
-				vput(vp);
+			    reason, fs->fs_snapinum[snaploc]);
+			if (ip != NULL) {
+				VOP_UNLOCK(vp);
+				badvp[nbad++] = vp;
+			}
 			for (loc = snaploc + 1; loc < FSMAXSNAP; loc++) {
 				if (fs->fs_snapinum[loc] == 0)
 					break;
@@ -1773,40 +1835,6 @@ ffs_snapshot_mount(struct mount *mp)
 		}
 
 		/*
-		 * Read the block hints list. Use an empty list on
-		 * read errors.
-		 */
-		error = vn_rdwr(UIO_READ, vp,
-		    (void *)&snaplistsize, sizeof(snaplistsize),
-		    ffs_lblktosize(fs, howmany(fs->fs_size, fs->fs_frag)),
-		    UIO_SYSSPACE, IO_NODELOCKED|IO_UNIT|IO_ALTSEMANTICS,
-		    l->l_cred, NULL, NULL);
-		if (error) {
-			printf("ffs_snapshot_mount: read_1 failed %d\n", error);
-			snaplistsize = 1;
-		} else
-			snaplistsize = ufs_rw64(snaplistsize, ns);
-		snapblklist = malloc(
-		    snaplistsize * sizeof(daddr_t), M_UFSMNT, M_WAITOK);
-		if (error)
-			snapblklist[0] = 1;
-		else {
-			error = vn_rdwr(UIO_READ, vp, (void *)snapblklist,
-			    snaplistsize * sizeof(daddr_t),
-			    ffs_lblktosize(fs, howmany(fs->fs_size, fs->fs_frag)),
-			    UIO_SYSSPACE, IO_NODELOCKED|IO_UNIT|IO_ALTSEMANTICS,
-			    l->l_cred, NULL, NULL);
-			for (i = 0; i < snaplistsize; i++)
-				snapblklist[i] = ufs_rw64(snapblklist[i], ns);
-			if (error) {
-				printf("ffs_snapshot_mount: read_2 failed %d\n",
-				    error);
-				snapblklist[0] = 1;
-			}
-		}
-		ip->i_snapblklist = &snapblklist[0];
-
-		/*
 		 * Link it onto the active snapshot list.
 		 */
 		TAILQ_INSERT_TAIL(&si->si_snapshots, ip, i_nextsnap);
@@ -1814,21 +1842,22 @@ ffs_snapshot_mount(struct mount *mp)
 		VOP_UNLOCK(vp);
 	}
 	/*
-	 * No usable snapshots found.
-	 */
-	if (TAILQ_EMPTY(&si->si_snapshots)) {
-		mutex_exit(&si->si_lock);
-		return;
-	}
-	/*
 	 * Attach the block hints list. We always want to
 	 * use the list from the newest snapshot.
-	*/
-	xp = TAILQ_LAST(&si->si_snapshots, inodelst);
-	si->si_snapblklist = xp->i_snapblklist;
-	fscow_establish(mp, ffs_copyonwrite, devvp);
-	si->si_gen++;
+	 */
+	if (!TAILQ_EMPTY(&si->si_snapshots)) {
+		xp = TAILQ_LAST(&si->si_snapshots, inodelst);
+		si->si_snapblklist = xp->i_snapblklist;
+		fscow_establish(mp, ffs_copyonwrite, devvp);
+		si->si_gen++;
+	}
 	mutex_exit(&si->si_lock);
+	/*
+	 * The last reference to an unlinked inode frees its blocks. The
+	 * other snapshots have to be active for that, and it needs si_lock.
+	 */
+	while (nbad > 0)
+		vrele(badvp[--nbad]);
 }
 
 /*

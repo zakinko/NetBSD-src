@@ -1036,6 +1036,29 @@ lfs_update_iaddr(struct lfs *fs, struct inode *ip, daddr_t ndaddr)
 	}
 }
 
+/*
+ * Return true if a file has a dirty buffer that is not in the segment
+ * being built.  lfs_gather() leaves out those that are busy.
+ */
+static bool
+lfs_has_ungathered(struct vnode *vp)
+{
+	struct buf *bp;
+
+	/* These belong to the device; lfs_gather() leaves them alone. */
+	if (vp->v_type == VBLK)
+		return false;
+
+	mutex_enter(vp->v_interlock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0)
+			break;
+	}
+	mutex_exit(vp->v_interlock);
+
+	return bp != NULL;
+}
+
 int
 lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 {
@@ -1290,7 +1313,8 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 		/* XXX IN_ALLMOD */
 		LFS_CLR_UINO(ip, IN_ACCESSED | IN_ACCESS | IN_CHANGE |
 			     IN_UPDATE | IN_MODIFY);
-		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din))
+		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din) &&
+		    (ip->i_number == LFS_IFILE_INUM || !lfs_has_ungathered(vp)))
 			LFS_CLR_UINO(ip, IN_MODIFIED);
 		else {
 			DLOG((DLOG_VNODE, "lfs_writeinode: ino %d: real "

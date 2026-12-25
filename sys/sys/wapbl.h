@@ -178,6 +178,12 @@ int	wapbl_register_deallocation(struct wapbl *, daddr_t, int, bool,
 void	wapbl_unregister_deallocation(struct wapbl *, void *);
 
 /*
+ * Sets how many bytes the flush callback may add to the transaction for
+ * each registered deallocation.
+ */
+void	wapbl_set_dealloc_space(struct wapbl *, size_t);
+
+/*
  * Returns EAGAIN if a long operation that needs this many bytes more in
  * the log has to be continued in the next transaction.
  */

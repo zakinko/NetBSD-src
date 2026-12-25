@@ -218,6 +218,7 @@ void	ffs_clusteracct(struct fs *, struct cg *, int32_t, int);
 
 /* ffs_quota2.c */
 int	ffs_quota2_mount(struct mount *);
+void	ffs_quota2_resume(struct mount *);
 
 __END_DECLS
 

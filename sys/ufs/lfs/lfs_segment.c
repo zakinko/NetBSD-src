@@ -639,6 +639,14 @@ lfs_segwrite(struct mount *mp, int flags)
 				lfs_finalize_fs_seguse(fs);
 			}
 			if (do_ckp && um_error) {
+				/*
+				 * Segments are short.  The cleaner cannot
+				 * wait for itself, and its checkpoint does
+				 * not need the data that was left out: the
+				 * files stay dirty, and the dirops are out.
+				 */
+				if (curlwp == lfs_cleaner_daemon)
+					break;
 				lfs_segunlock_relock(fs);
 				sp = fs->lfs_sp;
 			}

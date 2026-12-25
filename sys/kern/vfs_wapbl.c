@@ -2274,6 +2274,22 @@ wapbl_unregister_deallocation(struct wapbl *wl, void *cookie)
 	wapbl_deallocation_free(wl, cookie, false);
 }
 
+int
+wapbl_check_space(struct wapbl *wl)
+{
+	int error = 0;
+
+	wapbl_jlock_assert(wl);
+
+	/* The same limit as in wapbl_register_deallocation(). */
+	mutex_enter(&wl->wl_mtx);
+	if (wapbl_transaction_len(wl) > wl->wl_circ_size / 4 * 3)
+		error = SET_ERROR(EAGAIN);
+	mutex_exit(&wl->wl_mtx);
+
+	return error;
+}
+
 /****************************************************************/
 
 static void

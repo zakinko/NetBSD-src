@@ -747,6 +747,14 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			if (error)
 				goto out;
 		} else {
+			/*
+			 * A snapshot that takes the block changes its own
+			 * block of pointers.  For a scattered file that
+			 * can be another one each time.
+			 */
+			error = UFS_WAPBL_CHECK_SPACE(ip->i_ump->um_mountp);
+			if (error)
+				goto out;
 			dcookie = NULL;
 		}
 

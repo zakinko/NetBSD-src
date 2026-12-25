@@ -80,6 +80,7 @@ void		propagate(ino_t);
 int		reply(const char *);
 void		setinodebuf(ino_t);
 int		setup(const char *, const char *);
+void		snapclaim(void);
 ssize_t		readblk(union dinode *, off_t, struct bufarea **);
 struct bufarea *expandfile(union dinode *);
 

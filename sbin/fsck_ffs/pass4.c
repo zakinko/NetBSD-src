@@ -164,6 +164,11 @@ pass4check(struct inodesc *idesc)
 	daddr_t blkno = idesc->id_blkno;
 	struct cg *cgp = cgrp;
 
+	/* In a snapshot these are marks, not blocks. See pass1check(). */
+	if (idesc->id_type == SNAP &&
+	    (blkno == BLK_NOCOPY || blkno == BLK_SNAP))
+		return (KEEPON);
+
 	cg = dtog(sblock, blkno);
 	getblk(&cgblk, cgtod(sblock, cg), sblock->fs_cgsize);
 	memcpy(cgp, cgblk.b_un.b_cg, sblock->fs_cgsize);

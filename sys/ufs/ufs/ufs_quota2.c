@@ -268,21 +268,27 @@ quota2_umount(struct mount *mp, int flags)
 {
 	int i, error;
 	struct ufsmount *ump = VFSTOUFS(mp);
+	struct vnode *vp;
 
 	if ((ump->um_flags & UFS_QUOTA2) == 0)
 		return 0;
 
 	for (i = 0; i < MAXQUOTAS; i++) {
-		if (ump->um_quotas[i] != NULLVP) {
-			error = vn_close(ump->um_quotas[i], FREAD|FWRITE,
-			    ump->um_cred[i]);
-			if (error) {
-				printf("quota2_umount failed: close(%p) %d\n",
-				    ump->um_quotas[i], error);
-				return error;
-			}
-		}
+		if ((vp = ump->um_quotas[i]) == NULLVP)
+			continue;
 		ump->um_quotas[i] = NULLVP;
+		ump->um_flags |= UFS_QUOTA2OFF;
+		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+		/* Write it while the snapshots are still active. */
+		(void)VOP_FSYNC(vp, curlwp->l_cred, FSYNC_WAIT, 0, 0);
+		vp->v_vflag &= ~VV_SYSTEM;
+		VOP_UNLOCK(vp);
+		error = vn_close(vp, FREAD|FWRITE, ump->um_cred[i]);
+		if (error) {
+			printf("quota2_umount failed: close(%p) %d\n",
+			    vp, error);
+			return error;
+		}
 	}
 	return 0;
 }

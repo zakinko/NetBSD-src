@@ -311,7 +311,7 @@ ufs_truncate_retry(struct vnode *vp, int ioflag, uint64_t newsize,
 		if (error)
 			goto out;
 
-		error = UFS_TRUNCATE(vp, newsize, ioflag, cred);
+		error = UFS_TRUNCATE(vp, newsize, ioflag | IO_AGAIN, cred);
 		UFS_WAPBL_END(mp);
 
 		if (error != 0 && error != EAGAIN)

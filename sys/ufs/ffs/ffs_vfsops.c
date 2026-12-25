@@ -1888,6 +1888,9 @@ ffs_flush_undo(struct mount *mp, int error)
 #ifndef FFS_NO_SNAPSHOT
 	ffs_snapshot_resume(mp);
 #endif
+#ifdef QUOTA2
+	ffs_quota2_resume(mp);
+#endif
 	return error;
 }
 
@@ -1908,10 +1911,6 @@ ffs_flushfiles(struct mount *mp, int flags, struct lwp *l)
 	if ((error = quota1_umount(mp, flags)) != 0)
 		return (error);
 #endif
-#ifdef QUOTA2
-	if ((error = quota2_umount(mp, flags)) != 0)
-		return (error);
-#endif
 #ifdef UFS_EXTATTR
 	if (ump->um_fstype == UFS1) {
 		if (ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_STARTED)
@@ -1923,6 +1922,10 @@ ffs_flushfiles(struct mount *mp, int flags, struct lwp *l)
 #endif
 	if ((error = vflush(mp, 0, SKIPSYSTEM | flags)) != 0)
 		return (error);
+#ifdef QUOTA2
+	if ((error = quota2_umount(mp, flags)) != 0)
+		return (error);
+#endif
 #ifndef FFS_NO_SNAPSHOT
 	if ((error = ffs_snapshot_unmount(mp, flags)) != 0)
 		return (error);

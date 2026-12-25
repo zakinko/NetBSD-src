@@ -117,6 +117,7 @@ MODULE(MODULE_CLASS_VFS, ffs, "ufs");
 static int ffs_vfs_fsync(vnode_t *, int);
 static int ffs_superblock_validate(struct fs *);
 static int ffs_is_appleufs(struct vnode *, struct fs *);
+static int ffs_flush_undo(struct mount *, int);
 
 static int ffs_init_vnode(struct ufsmount *, struct vnode *, ino_t);
 static void ffs_deinit_vnode(struct ufsmount *, struct vnode *);
@@ -653,12 +654,12 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				flags |= FORCECLOSE;
 			error = ffs_flushfiles(mp, flags, l);
 			if (error)
-				return error;
+				return ffs_flush_undo(mp, error);
 
 			error = UFS_WAPBL_BEGIN(mp);
 			if (error) {
 				DPRINTF("wapbl %d", error);
-				return error;
+				return ffs_flush_undo(mp, error);
 			}
 
 			if (ffs_cgupdate(ump, MNT_WAIT) == 0 &&
@@ -677,7 +678,7 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 			error = ffs_wapbl_stop(mp, mp->mnt_flag & MNT_FORCE);
 			if (error) {
 				DPRINTF("ffs_wapbl_stop returned %d", error);
-				return error;
+				return ffs_flush_undo(mp, error);
 			}
 		}
 #endif /* WAPBL */
@@ -1818,7 +1819,7 @@ ffs_unmount(struct mount *mp, int mntflags)
 	if (mntflags & MNT_FORCE)
 		flags |= FORCECLOSE;
 	if ((error = ffs_flushfiles(mp, flags, l)) != 0)
-		return (error);
+		return ffs_flush_undo(mp, error);
 	if (fs->fs_ronly == 0 && UFS_WAPBL_BEGIN(mp) == 0) {
 		if (ffs_cgupdate(ump, MNT_WAIT) == 0 &&
 		    fs->fs_clean & FS_WASCLEAN) {
@@ -1840,7 +1841,7 @@ ffs_unmount(struct mount *mp, int mntflags)
 	}
 	error = ffs_wapbl_stop(mp, doforce && (mntflags & MNT_FORCE));
 	if (error) {
-		return error;
+		return ffs_flush_undo(mp, error);
 	}
 #endif /* WAPBL */
 
@@ -1868,6 +1869,19 @@ ffs_unmount(struct mount *mp, int mntflags)
 	mp->mnt_data = NULL;
 	mp->mnt_flag &= ~MNT_LOCAL;
 	return (0);
+}
+
+/*
+ * The file system stays mounted read/write after ffs_flushfiles().
+ */
+static int
+ffs_flush_undo(struct mount *mp, int error)
+{
+
+#ifndef FFS_NO_SNAPSHOT
+	ffs_snapshot_resume(mp);
+#endif
+	return error;
 }
 
 /*
@@ -1903,7 +1917,8 @@ ffs_flushfiles(struct mount *mp, int flags, struct lwp *l)
 	if ((error = vflush(mp, 0, SKIPSYSTEM | flags)) != 0)
 		return (error);
 #ifndef FFS_NO_SNAPSHOT
-	ffs_snapshot_unmount(mp);
+	if ((error = ffs_snapshot_unmount(mp, flags)) != 0)
+		return (error);
 #endif
 	/*
 	 * Flush all the files.

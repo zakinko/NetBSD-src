@@ -159,7 +159,8 @@ void	ffs_snapremove(struct vnode *);
 int	ffs_snapshot(struct mount *, struct vnode *, struct timespec *);
 void	ffs_snapshot_mount(struct mount *);
 void	ffs_snapshot_mount_done(struct mount *);
-void	ffs_snapshot_unmount(struct mount *);
+int	ffs_snapshot_unmount(struct mount *, int);
+void	ffs_snapshot_resume(struct mount *);
 void	ffs_snapgone(struct vnode *);
 int	ffs_snapshot_read(struct vnode *, struct uio *, int);
 

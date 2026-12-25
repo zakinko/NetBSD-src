@@ -88,6 +88,7 @@ struct snap_info {
 	uint32_t si_gen;			/* Incremented on change */
 	struct vnode *si_badvp[FSMAXSNAP];	/* Unusable, found at mount */
 	int si_nbad;				/* Number of these */
+	bool si_detached;			/* Taken off by a flush */
 };
 
 typedef int (*acctfunc_t)
@@ -145,6 +146,7 @@ ffs_snapshot_init(struct ufsmount *ump)
 	si->si_gen = 0;
 	si->si_snapblklist = NULL;
 	si->si_nbad = 0;
+	si->si_detached = false;
 
 	return 0;
 }
@@ -1789,6 +1791,7 @@ ffs_snapshot_mount(struct mount *mp)
 	 * VOP_READ can be called.
 	 */
 	mp->mnt_stat.f_iosize = fs->fs_bsize;
+	si->si_detached = false;
 	/*
 	 * Process each snapshot listed in the superblock.
 	 */
@@ -1899,10 +1902,11 @@ ffs_snapshot_mount_done(struct mount *mp)
 }
 
 /*
- * Disassociate snapshot files when unmounting.
+ * Disassociate snapshot files when unmounting.  Refuse that while one of them
+ * is in use, or it would miss the copies when the unmount fails later.
  */
-void
-ffs_snapshot_unmount(struct mount *mp)
+int
+ffs_snapshot_unmount(struct mount *mp, int flags)
 {
 	struct vnode *devvp = VFSTOUFS(mp)->um_devvp;
 	struct inode *xp;
@@ -1913,6 +1917,19 @@ ffs_snapshot_unmount(struct mount *mp)
 	ffs_snapshot_mount_done(mp);
 	si = VFSTOUFS(mp)->um_snapinfo;
 	mutex_enter(&si->si_lock);
+	if ((flags & FORCECLOSE) == 0) {
+		TAILQ_FOREACH(xp, &si->si_snapshots, i_nextsnap) {
+			/*
+			 * The list has no reference to an unlinked one, and
+			 * vflush() refuses that for WRITECLOSE, too.
+			 */
+			if (xp->i_nlink > 0 ? (flags & WRITECLOSE) == 0 &&
+			    vrefcnt(ITOV(xp)) > 1 : vrefcnt(ITOV(xp)) > 0) {
+				mutex_exit(&si->si_lock);
+				return EBUSY;
+			}
+		}
+	}
 	while ((xp = TAILQ_FIRST(&si->si_snapshots)) != 0) {
 		vp = ITOV(xp);
 		TAILQ_REMOVE(&si->si_snapshots, xp, i_nextsnap);
@@ -1928,8 +1945,31 @@ ffs_snapshot_unmount(struct mount *mp)
 	}
 	si->si_gen++;
 	mutex_exit(&si->si_lock);
-	if (vp)
+	if (vp) {
 		fscow_disestablish(mp, ffs_copyonwrite, devvp);
+		si->si_detached = true;
+	}
+	return 0;
+}
+
+/*
+ * The unmount or the update to read-only failed after the snapshots were
+ * disassociated.  Use them again, or they miss all copies from now on.
+ */
+void
+ffs_snapshot_resume(struct mount *mp)
+{
+	struct snap_info *si = VFSTOUFS(mp)->um_snapinfo;
+	int error;
+
+	if (VFSTOUFS(mp)->um_fs->fs_ronly != 0 || !si->si_detached ||
+	    !TAILQ_EMPTY(&si->si_snapshots))
+		return;
+	error = UFS_WAPBL_BEGIN(mp);
+	ffs_snapshot_mount(mp);
+	if (error == 0)
+		UFS_WAPBL_END(mp);
+	ffs_snapshot_mount_done(mp);
 }
 
 /*

@@ -482,6 +482,7 @@ checkfilesys(const char *filesys, const char *origfs, int child)
 	if (preen)
 		progress_sethighlim(progress_limits[5]);
 #endif /* PROGRESS */
+	snapclaim();
 	pass5();
 	if (uquot_user_hash != NULL) {
 		if (preen == 0)

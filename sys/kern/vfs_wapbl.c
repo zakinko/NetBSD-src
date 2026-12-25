@@ -2274,6 +2274,26 @@ wapbl_unregister_deallocation(struct wapbl *wl, void *cookie)
 	wapbl_deallocation_free(wl, cookie, false);
 }
 
+int
+wapbl_check_space(struct wapbl *wl, size_t len)
+{
+	int error = 0;
+
+	wapbl_jlock_assert(wl);
+
+	/*
+	 * Only the length counts here.  Three quarters of the log is also
+	 * where wapbl_register_deallocation() stops, and wapbl_begin()
+	 * flushes at one half, so there is room in the next transaction.
+	 */
+	mutex_enter(&wl->wl_mtx);
+	if (wapbl_transaction_len(wl) + len > wl->wl_circ_size / 4 * 3)
+		error = SET_ERROR(EAGAIN);
+	mutex_exit(&wl->wl_mtx);
+
+	return error;
+}
+
 /****************************************************************/
 
 static void

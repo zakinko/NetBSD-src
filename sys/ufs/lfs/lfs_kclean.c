@@ -910,6 +910,194 @@ lfs_cleanerd(void *arg)
 }
 
 /*
+ * Return true if writers wait for clean segments or will do so soon.
+ * This is what lfs_cleanerd(8) calls "must clean" and "dire straits".
+ */
+static bool
+must_clean(struct lfs *fs)
+{
+	daddr_t avail;
+	bool mustclean, fits;
+
+	mutex_enter(&lfs_lock);
+	mustclean = (fs->lfs_flags & LFS_MUSTCLEAN) != 0;
+	avail = lfs_sb_getavail(fs) - fs->lfs_ravail - fs->lfs_favail;
+	fits = lfs_fits(fs, LFS_NRESERVE(fs) + fs->lfs_ravail +
+	    fs->lfs_favail);
+	mutex_exit(&lfs_lock);
+
+	return mustclean || !fits || avail <= lfs_segtod(fs, 1);
+}
+
+/* The most segments that are cleaned together when space is short. */
+#define NVICTIM		32
+
+struct victims {
+	int	v_sn[NVICTIM];		/* the emptiest first */
+	long	v_nbytes[NVICTIM];	/* live bytes in each */
+	int	v_len;
+	int	v_nerror;		/* could not be cleaned earlier */
+	int	v_nwaiting;		/* only need a checkpoint */
+};
+
+static void
+add_victim(struct victims *v, int sn, long nbytes)
+{
+	int i;
+
+	if (v->v_len == NVICTIM && nbytes >= v->v_nbytes[NVICTIM - 1])
+		return;
+	if (v->v_len < NVICTIM)
+		v->v_len++;
+	for (i = v->v_len - 1; i > 0 && v->v_nbytes[i - 1] > nbytes; i--) {
+		v->v_sn[i] = v->v_sn[i - 1];
+		v->v_nbytes[i] = v->v_nbytes[i - 1];
+	}
+	v->v_sn[i] = sn;
+	v->v_nbytes[i] = nbytes;
+}
+
+/* Sort the segments into those to clean and those that are empty already. */
+static void
+find_victims(struct lfs *fs, struct victims *v)
+{
+	struct buf *bp;
+	SEGUSE *sup;
+	int nactive, sn;
+
+	v->v_len = v->v_nerror = v->v_nwaiting = 0;
+	nactive = 0;
+	for (sn = 0; sn < lfs_sb_getnseg(fs); sn++) {
+		LFS_SEGENTRY(sup, fs, sn, bp);
+		if (sup->su_flags & SEGUSE_ACTIVE)
+			++nactive;
+		else if (!(sup->su_flags & SEGUSE_DIRTY))
+			;
+		else if ((sup->su_flags & (SEGUSE_EMPTY | SEGUSE_READY)) ||
+		    sup->su_nbytes == 0)
+			++v->v_nwaiting;
+		else if (sup->su_flags & SEGUSE_ERROR)
+			++v->v_nerror;
+		else
+			add_victim(v, sn, sup->su_nbytes);
+		LFS_RELEASESEGENTRY(sup, fs, sn, bp);
+	}
+
+	/*
+	 * Segments written since the last checkpoint need one before they
+	 * can be cleaned.  Only the current and the next one always are.
+	 */
+	if (nactive > 2)
+		v->v_nwaiting += nactive - 2;
+}
+
+/*
+ * Choose how many of the victims to clean at once.  Writing the data again
+ * takes clean segments too, so like lfs_cleanerd(8) use no more than half
+ * of them.  The two checkpoints that follow cost the same for one segment
+ * as for many: take enough segments to pay for them, and none if that
+ * cannot be done.
+ */
+static int
+limit_victims(struct lfs *fs, const struct victims *v)
+{
+	int64_t cost, gain, limit, live, lost;
+	int i;
+
+	/* Each writes the Ifile's inode and all of its first blocks. */
+	cost = 2 * ((int64_t)lfs_sb_getsumsize(fs) +
+	    ((int64_t)(lfs_sb_getcleansz(fs) + lfs_sb_getsegtabsz(fs) +
+	    ULFS_NIADDR + 1) << lfs_sb_getbshift(fs)));
+
+	/* In each segment, a summary and on average some of a block. */
+	lost = lfs_sb_getsumsize(fs) + lfs_sb_getbsize(fs);
+
+	limit = MAX((int64_t)lfs_sb_getnclean(fs) - 1, 1) *
+	    lfs_sb_getssize(fs) / 2;
+	gain = live = 0;
+	for (i = 0; i < v->v_len; i++) {
+		live += v->v_nbytes[i];
+		if (live > limit || gain > 2 * cost + lfs_sb_getssize(fs) ||
+		    v->v_nbytes[i] + lost >= lfs_sb_getssize(fs))
+			break;
+		gain += lfs_sb_getssize(fs) - v->v_nbytes[i] - lost;
+	}
+
+	return gain > cost ? i : 0;
+}
+
+/* Remember which segments still hold data after they were cleaned. */
+static void
+mark_failed(struct lfs *fs, const struct victims *v, int len)
+{
+	struct buf *bp;
+	SEGUSE *sup;
+	int i;
+
+	lfs_seglock(fs, 0);
+	for (i = 0; i < len; i++) {
+		LFS_SEGENTRY(sup, fs, v->v_sn[i], bp);
+		if ((sup->su_flags & SEGUSE_DIRTY) && sup->su_nbytes > 0) {
+			sup->su_flags |= SEGUSE_ERROR;
+			LFS_WRITESEGENTRY(sup, fs, v->v_sn[i], bp);
+		} else
+			LFS_RELEASESEGENTRY(sup, fs, v->v_sn[i], bp);
+	}
+	lfs_segunlock(fs);
+}
+
+/*
+ * Make clean segments of the empty ones.  That takes two checkpoints.
+ * Like LFCNRECLAIM, write the dirops first and leave out the file data,
+ * for which there may be no room.
+ */
+static void
+reclaim_empty(struct lfs *fs)
+{
+	int i;
+
+	lfs_writer_enter(fs, "clnreclaim");
+	lfs_flush_dirops(fs);
+	for (i = 0; i < 2; i++)
+		lfs_segwrite(fs->lfs_ivnode->v_mount,
+		    SEGM_CKP | SEGM_FORCE_CKP | SEGM_SYNC);
+	lfs_writer_leave(fs);
+	fs->lfs_clean_accum = 0;
+}
+
+/*
+ * Clean when writers are short of segments.  Only the space counts now,
+ * not the age of the data.  Return true if it got us any segments.
+ */
+static bool
+clean_in_need(struct lfs *fs)
+{
+	struct victims v;
+	int direct, len, nclean, offset;
+
+	nclean = lfs_sb_getnclean(fs);
+	find_victims(fs, &v);
+	len = limit_victims(fs, &v);
+	DLOG((DLOG_CLEAN, "must clean: clean=%d victims=%d/%d waiting=%d"
+	    " errors=%d\n", nclean, len, v.v_len, v.v_nwaiting, v.v_nerror));
+	if (len > 0) {
+		direct = offset = 0;
+		(void)lfs_rewrite_segments(fs, v.v_sn, len, &direct, &offset,
+		    curlwp);
+		mark_failed(fs, &v, len);
+	} else if (v.v_nerror > 0) {
+		/* Try those again the next time. */
+		lfs_seglock(fs, 0);
+		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);
+		lfs_segunlock(fs);
+	}
+	if (len > 0 || v.v_nwaiting > 0)
+		reclaim_empty(fs);
+
+	return lfs_sb_getnclean(fs) > nclean;
+}
+
+/*
  * Look at the file system to see whether it needs cleaning, and if it does,
  * clean a segment.
  */
@@ -931,10 +1119,11 @@ clean(struct lfs *fs)
 	if (func == NULL)
 		return 1; /* Run again so we get cleaned up immediately */
 
+	if (must_clean(fs))
+		return clean_in_need(fs);
+
 	thresh = fs->lfs_autoclean.thresh;
-	if (fs->lfs_flags & LFS_MUSTCLEAN)
-		thresh = 0;
-	else if (thresh < 0) {
+	if (thresh < 0) {
 		/*
 		 * Compute a priority threshold based on availability ratio.
 		 * XXX These numbers only makes sense for the greedy cleaner.
@@ -1037,21 +1226,7 @@ clean(struct lfs *fs)
 		fs->lfs_lastcleaned = maxsn;
 	}
 
-	/*
-	 * If we are in dire straits but we have segments already
-	 * empty, force a double checkpoint to reclaim them.
-	 */
-	if (fs->lfs_flags & LFS_MUSTCLEAN) {
-		if (nready + nempty > 0) {
-			DLOG((DLOG_CLEAN, "force checkpoint with nready=%d nempty=%d nzero=%d\n",
-				nready, nempty, nzero));
-			lfs_segwrite(fs->lfs_ivnode->v_mount,
-				     SEGM_CKP | SEGM_FORCE_CKP | SEGM_SYNC);
-			lfs_segwrite(fs->lfs_ivnode->v_mount,
-				     SEGM_CKP | SEGM_FORCE_CKP | SEGM_SYNC);
-			++again;
-		}
-	} else if (fs->lfs_clean_accum > target) {
+	if (fs->lfs_clean_accum > target) {
 		DLOG((DLOG_CLEAN, "checkpoint to flush\n")); 
 		lfs_segwrite(fs->lfs_ivnode->v_mount, SEGM_CKP);
 		fs->lfs_clean_accum = 0;

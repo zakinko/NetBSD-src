@@ -1495,6 +1495,20 @@ ffs_snapremove(struct vnode *vp)
 		mutex_exit(&si->si_lock);
 		mutex_exit(&si->si_snaplock);
 	}
+#ifdef WAPBL
+	/*
+	 * The data of a snapshot goes through the log, but its blocks are
+	 * freed like those of any regular file, without a revocation. Empty
+	 * the log, or a replay may write the data over the next user of the
+	 * blocks.
+	 */
+	if (mp->mnt_wapbl) {
+		UFS_WAPBL_END(mp);
+		(void)wapbl_flush(mp->mnt_wapbl, 1);
+		error = UFS_WAPBL_BEGIN(mp);
+		KASSERT(error == 0);
+	}
+#endif
 	/*
 	 * Clear all BLK_NOCOPY fields. Pass any block claims to other
 	 * snapshots that want them (see ffs_snapblkfree below).

@@ -1074,7 +1074,7 @@ static bool
 clean_in_need(struct lfs *fs)
 {
 	struct victims v;
-	int direct, len, nclean, offset;
+	int direct = 0, len, nclean, offset = 0;
 
 	nclean = lfs_sb_getnclean(fs);
 	find_victims(fs, &v);
@@ -1095,6 +1095,13 @@ clean_in_need(struct lfs *fs)
 	if (len > 0 || v.v_nwaiting > 0)
 		reclaim_empty(fs);
 
+	printf("K clean %d>%d len %d/%d live %ld..%ld wait %d err %d off %d"
+	    " avail %jd bfree %jd rav %d fav %d must %d\n", nclean,
+	    lfs_sb_getnclean(fs), len, v.v_len, v.v_nbytes[0],
+	    v.v_nbytes[v.v_len ? v.v_len - 1 : 0], v.v_nwaiting, v.v_nerror,
+	    len ? offset : 0, (intmax_t)lfs_sb_getavail(fs),
+	    (intmax_t)lfs_sb_getbfree(fs), (int)fs->lfs_ravail,
+	    (int)fs->lfs_favail, !!(fs->lfs_flags & LFS_MUSTCLEAN));
 	return lfs_sb_getnclean(fs) > nclean;
 }
 

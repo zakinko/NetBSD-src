@@ -177,6 +177,12 @@ int	wapbl_register_deallocation(struct wapbl *, daddr_t, int, bool,
 		void **);
 void	wapbl_unregister_deallocation(struct wapbl *, void *);
 
+/*
+ * Returns EAGAIN if the transaction is so big that a long operation
+ * has to be continued in the next one.
+ */
+int	wapbl_check_space(struct wapbl *);
+
 void	wapbl_jlock_assert(struct wapbl *wl);
 void	wapbl_junlock_assert(struct wapbl *wl);
 

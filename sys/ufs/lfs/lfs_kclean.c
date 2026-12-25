@@ -1036,10 +1036,12 @@ clean(struct lfs *fs)
 
 	/*
 	 * If we are in dire straits but we have segments already
-	 * empty, force a double checkpoint to reclaim them.
+	 * empty, force a double checkpoint to reclaim them.  Those that
+	 * no checkpoint has marked yet count, too: if nobody else makes one,
+	 * we would clean segment after segment until none is left to write to.
 	 */
 	if (fs->lfs_flags & LFS_MUSTCLEAN) {
-		if (nready + nempty > 0) {
+		if (nready + nempty + nzero > 0) {
 			DLOG((DLOG_CLEAN, "force checkpoint with nready=%d nempty=%d nzero=%d\n",
 				nready, nempty, nzero));
 			lfs_segwrite(fs->lfs_ivnode->v_mount,

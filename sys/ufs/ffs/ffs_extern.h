@@ -159,7 +159,9 @@ void	ffs_snapremove(struct vnode *);
 int	ffs_snapshot(struct mount *, struct vnode *, struct timespec *);
 void	ffs_snapshot_mount(struct mount *);
 void	ffs_snapshot_unmount(struct mount *);
+int	ffs_snapcount(struct mount *);
 void	ffs_snapgone(struct vnode *);
+void	ffs_snapshot_wapbl_space(struct mount *);
 int	ffs_snapshot_read(struct vnode *, struct uio *, int);
 
 /* Write Ahead Physical Block Logging */

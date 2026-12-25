@@ -128,8 +128,9 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 
 		/*
 		 * An inode we need to relocate.
-		 * Get it if we can.
+		 * Get it if we can.  If not, go on with the others.
 		 */
+		error = 0;
 		if (ino == LFS_IFILE_INUM)
 			vp = fs->lfs_ivnode;
 		else
@@ -146,7 +147,7 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		}
 	}
 
-	return error;
+	return 0;
 }
 
 static int
@@ -227,7 +228,7 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 
 	}
 
-	return error;
+	return 0;
 }
 
 static int
@@ -349,9 +350,6 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 	 * XXX as we are sure that we are moving *only* the old data---?
 	 */
 	if (error || VTOI(vp)->i_gen != gen || (vp->v_uflag & VU_DIROP)) {
-		if (error == 0)
-			error = ESTALE;
-		
 		if (vp != NULL && vp != fs->lfs_ivnode) {
 			VOP_UNLOCK(vp);
 			vrele(vp);
@@ -360,8 +358,9 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 		bytes = ((lfs_fi_getnblocks(fs, fip) - 1) << lfs_sb_getbshift(fs))
 			+ lfs_fi_getlastlength(fs, fip);
 		*offsetp += lfs_btofsb(fs, bytes);
-		
-		return error;
+
+		/* Anything else ends the walk through the partial segment. */
+		return ESTALE;
 	}
 
 	/*
@@ -459,7 +458,7 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 		+ lfs_fi_getlastlength(fs, fip);
 	*offsetp += lfs_btofsb(fs, bytes);
 	
-	return error;
+	return 0;
 }
 
 /*
@@ -696,7 +695,7 @@ finfo_func_checkempty(struct lfs_finfofuncarg *lffa)
 	 * to a live file.  Skip over it and continue.
 	 */
 	if (error || VTOI(vp)->i_gen != gen) {
-		if (error == 0)
+		if (error == 0 || error == ENOENT)
 			error = ESTALE;
 		
 		if (vp != NULL) {

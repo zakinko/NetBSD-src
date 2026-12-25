@@ -1833,6 +1833,16 @@ ffs_snapshot_mount(struct mount *mp)
 			DIP_ASSIGN(ip, flags, ip->i_flags);
 			ip->i_flag |= IN_CHANGE | IN_UPDATE;
 			(void)ffs_update(vp, NULL, NULL, UPDATE_WAIT);
+		} else if (ip->i_nlink <= 0) {
+			/*
+			 * Removed right before a crash. ffs_snapgone() has
+			 * been called for it, so nobody would drop the
+			 * reference of the active list, and the file system
+			 * could not be unmounted.
+			 */
+			reason = "unlinked";
+			free(ip->i_snapblklist, M_UFSMNT);
+			ip->i_snapblklist = NULL;
 		} else
 			reason = NULL;
 		if (reason != NULL) {

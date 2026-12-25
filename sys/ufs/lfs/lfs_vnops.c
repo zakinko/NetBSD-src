@@ -2244,9 +2244,12 @@ lfs_fcntl(void *v)
 			return error;
 		}
 
-		for (i = 0; i < snap.len; i++)
-			if (sna[i] < 0 || sna[i] >= lfs_sb_getnseg(fs))
+		for (i = 0; i < snap.len; i++) {
+			if (sna[i] < 0 || sna[i] >= lfs_sb_getnseg(fs)) {
+				lfs_free(fs, sna, LFS_NB_BLKIOV);
 				return EINVAL;
+			}
+		}
 
 		direct = offset = 0;
 		error = lfs_rewrite_segments(fs, sna, snap.len, &direct,
@@ -2277,8 +2280,10 @@ lfs_fcntl(void *v)
 		}
 
 		for (i = 0; i < inotbl.len; i++) {
-			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino)
-			return EINVAL;
+			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino) {
+				lfs_free(fs, inoa, LFS_NB_BLKIOV);
+				return EINVAL;
+			}
 		}
 
 		direct = offset = 0;

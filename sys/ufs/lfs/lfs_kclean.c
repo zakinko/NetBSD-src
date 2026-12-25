@@ -63,6 +63,7 @@ static int ino_func_setclean(struct lfs_inofuncarg *);
 static int ino_func_checkempty(struct lfs_inofuncarg *);
 
 static int clean(struct lfs *);
+static void clean_checkpoint(struct lfs *);
 static long segselect_cb_rosenblum(struct lfs *, int, SEGUSE *, long);
 static long segselect_greedy(struct lfs *, int, SEGUSE *);
 static long segselect_cb_time(struct lfs *, int, SEGUSE *);
@@ -911,6 +912,22 @@ lfs_cleanerd(void *arg)
 }
 
 /*
+ * Make a checkpoint, so that segments that are empty can be used again.
+ *
+ * Write the directories and inodes that belong together, but not the data
+ * of files.  That can run out of clean segments, and lfs_segwrite() then
+ * waits for the cleaner, which would be waiting for itself.
+ */
+static void
+clean_checkpoint(struct lfs *fs)
+{
+	lfs_writer_enter(fs, "cleanckp");
+	lfs_flush_dirops(fs);
+	lfs_segwrite(fs->lfs_ivnode->v_mount, SEGM_CKP | SEGM_FORCE_CKP);
+	lfs_writer_leave(fs);
+}
+
+/*
  * Look at the file system to see whether it needs cleaning, and if it does,
  * clean a segment.
  */
@@ -1054,12 +1071,12 @@ clean(struct lfs *fs)
 		}
 	} else if (fs->lfs_clean_accum > target) {
 		DLOG((DLOG_CLEAN, "checkpoint to flush\n")); 
-		lfs_segwrite(fs->lfs_ivnode->v_mount, SEGM_CKP);
+		clean_checkpoint(fs);
 		fs->lfs_clean_accum = 0;
 	} else if (lfs_dtosn(fs, lfs_sb_getoffset(fs)) != oldsn
 		   || nempty + nready > LFS_MAX_ACTIVE) { /* XXX arbitrary */
 		DLOG((DLOG_CLEAN, "write to promote empty segments\n"));
-		lfs_segwrite(fs->lfs_ivnode->v_mount, SEGM_CKP);
+		clean_checkpoint(fs);
 		fs->lfs_clean_accum = 0;
 	}
 

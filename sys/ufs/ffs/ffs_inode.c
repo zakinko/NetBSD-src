@@ -747,6 +747,13 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			if (error)
 				goto out;
 		} else {
+			/*
+			 * A snapshot that takes the block has its pointer
+			 * changed, and these may all be in other blocks.
+			 */
+			error = UFS_WAPBL_CHECK_SPACE(ip->i_ump->um_mountp);
+			if (error)
+				goto out;
 			dcookie = NULL;
 		}
 

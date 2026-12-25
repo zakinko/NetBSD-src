@@ -292,6 +292,7 @@ ffs_snapshot(struct mount *mp, struct vnode *vp, struct timespec *ctime)
 	}
 	si->si_gen++;
 	mutex_exit(&si->si_lock);
+	ffs_snapshot_wapbl_space(mp);
 
 	vp->v_vflag |= VV_SYSTEM;
 	/*
@@ -1418,6 +1419,24 @@ ffs_snapgone(struct vnode *vp)
 }
 
 /*
+ * Tell the log about the active snapshots. A block that is freed can
+ * change a block of pointers in each of them, see ffs_snapblkfree().
+ */
+void
+ffs_snapshot_wapbl_space(struct mount *mp)
+{
+	struct snap_info *si = VFSTOUFS(mp)->um_snapinfo;
+	struct inode *ip;
+	size_t space = 0;
+
+	mutex_enter(&si->si_lock);
+	TAILQ_FOREACH(ip, &si->si_snapshots, i_nextsnap)
+		space += VFSTOUFS(mp)->um_fs->fs_bsize;
+	mutex_exit(&si->si_lock);
+	UFS_WAPBL_SET_DEALLOC_SPACE(mp, space);
+}
+
+/*
  * Prepare a snapshot file for being removed.
  */
 void
@@ -1459,6 +1478,7 @@ ffs_snapremove(struct vnode *vp)
 			mutex_exit(&si->si_snaplock);
 			fscow_disestablish(mp, ffs_copyonwrite, devvp);
 		}
+		ffs_snapshot_wapbl_space(mp);
 		if (ip->i_snapblklist != NULL) {
 			free(ip->i_snapblklist, M_UFSMNT);
 			ip->i_snapblklist = NULL;

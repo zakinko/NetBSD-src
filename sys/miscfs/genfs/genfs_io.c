@@ -572,6 +572,8 @@ out_err:
  * the genfs_node is locked on entry (it always is) but whether it was
  * locked on entry to genfs_getpages.
  */
+extern int wapbl_fail_putpages;
+
 static int
 genfs_getpages_read(struct vnode *vp, struct vm_page **pgs, int npages,
     off_t startoffset, off_t diskeof,
@@ -1299,6 +1301,12 @@ retry:
 				int error1;
 
 				WAPBL_END(trans_mp);
+				if (wapbl_fail_putpages != 0 &&
+				    (flags & PGO_RECLAIM) != 0) {
+					printf("TEST: begin in putpages fails\n");
+					wapbl_fail_putpages = 0;
+					error1 = EIO;
+				} else
 				error1 = WAPBL_BEGIN(trans_mp);
 				if (error1) {
 					holds_wapbl = false;

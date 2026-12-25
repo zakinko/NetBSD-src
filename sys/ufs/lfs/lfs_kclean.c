@@ -931,9 +931,15 @@ clean(struct lfs *fs)
 	if (func == NULL)
 		return 1; /* Run again so we get cleaned up immediately */
 
+	/*
+	 * To get a segment back takes two checkpoints, and these write the
+	 * inode of the Ifile and some of its blocks.  Do not take a segment
+	 * that gives less than that even if we have to clean.
+	 */
 	thresh = fs->lfs_autoclean.thresh;
 	if (fs->lfs_flags & LFS_MUSTCLEAN)
-		thresh = 0;
+		thresh = fs->lfs_autoclean.mode == LFS_CLEANMODE_GREEDY ?
+		    lfs_sb_getsumsize(fs) + 5 * lfs_sb_getbsize(fs) : 0;
 	else if (thresh < 0) {
 		/*
 		 * Compute a priority threshold based on availability ratio.
@@ -1015,10 +1021,10 @@ clean(struct lfs *fs)
 	}
 
 	/*
-	 * If there were nothing but error segments, clear error.
+	 * If only error segments are worth cleaning, clear error.
 	 * We will wait to try again.
 	 */
-	if (maxprio == 0 && maxeprio > 0) {
+	if (maxprio <= thresh && maxeprio > thresh) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);

@@ -177,6 +177,18 @@ int	wapbl_register_deallocation(struct wapbl *, daddr_t, int, bool,
 		void **);
 void	wapbl_unregister_deallocation(struct wapbl *, void *);
 
+/*
+ * The flush callback frees the registered blocks. Set the space that
+ * it may need in the log for each of them.
+ */
+void	wapbl_set_dealloc_space(struct wapbl *, size_t);
+
+/*
+ * Returns EAGAIN if the transaction is so big that a long operation
+ * has to be continued in the next one.
+ */
+int	wapbl_check_space(struct wapbl *);
+
 void	wapbl_jlock_assert(struct wapbl *wl);
 void	wapbl_junlock_assert(struct wapbl *wl);
 

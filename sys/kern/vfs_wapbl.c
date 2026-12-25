@@ -224,6 +224,7 @@ struct wapbl {
 	TAILQ_HEAD(, wapbl_dealloc) wl_dealloclist;	/* lm:	list head */
 	int wl_dealloccnt;				/* lm:	total count */
 	int wl_dealloclim;				/* r:	max count */
+	size_t wl_deallocspace;		/* m:	log space for each at flush */
 
 	/* hashtable of inode numbers for allocated but unlinked inodes */
 	/* synch ??? */
@@ -450,6 +451,21 @@ wapbl_dkcache_init(struct wapbl *wl)
 		wl->wl_jwrite_flags |= B_MEDIA_DPO;
 }
 
+/*
+ * True if the transaction with len bytes more takes over nquarter quarters
+ * of the log.  The flush callback frees the registered blocks, and what
+ * that changes goes to the same transaction.
+ */
+static bool
+wapbl_log_is_short(struct wapbl *wl, size_t len, int nquarter)
+{
+
+	len += wapbl_transaction_len(wl);
+	len += wl->wl_dealloccnt * wl->wl_deallocspace;
+
+	return len > wl->wl_circ_size / 4 * nquarter;
+}
+
 static bool
 wapbl_should_flush(struct wapbl *wl, int nquarter)
 {
@@ -467,7 +483,7 @@ wapbl_should_flush(struct wapbl *wl, int nquarter)
 		wl->wl_bufbytes_max / 4 * nquarter) ||
 	    ((wl->wl_bufcount + (lockcount * 10)) >
 		wl->wl_bufcount_max / 4 * nquarter) ||
-	    (wapbl_transaction_len(wl) > wl->wl_circ_size / 4 * nquarter) ||
+	    wapbl_log_is_short(wl, 0, nquarter) ||
 	    (wl->wl_dealloccnt >= (wl->wl_dealloclim / 4 * nquarter));
 }
 
@@ -2274,6 +2290,15 @@ wapbl_unregister_deallocation(struct wapbl *wl, void *cookie)
 	wapbl_deallocation_free(wl, cookie, false);
 }
 
+void
+wapbl_set_dealloc_space(struct wapbl *wl, size_t space)
+{
+
+	mutex_enter(&wl->wl_mtx);
+	wl->wl_deallocspace = space;
+	mutex_exit(&wl->wl_mtx);
+}
+
 int
 wapbl_check_space(struct wapbl *wl, size_t len)
 {
@@ -2287,7 +2312,7 @@ wapbl_check_space(struct wapbl *wl, size_t len)
 	 * flushes at one half, so there is room in the next transaction.
 	 */
 	mutex_enter(&wl->wl_mtx);
-	if (wapbl_transaction_len(wl) + len > wl->wl_circ_size / 4 * 3)
+	if (wapbl_log_is_short(wl, len, 3))
 		error = SET_ERROR(EAGAIN);
 	mutex_exit(&wl->wl_mtx);
 

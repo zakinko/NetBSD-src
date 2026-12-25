@@ -365,6 +365,9 @@ ffs_wapbl_start(struct mount *mp)
 				return error;
 
 			mp->mnt_wapbl_op = &wapbl_ops;
+#ifndef FFS_NO_SNAPSHOT
+			ffs_snapshot_wapbl_space(mp);
+#endif
 
 #ifdef WAPBL_DEBUG
 			printf("%s: %s: enabling logging\n", __func__,

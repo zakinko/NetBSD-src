@@ -193,6 +193,7 @@ void lfs_finalize_ino_seguse(struct lfs *, struct inode *);
 void lfs_finalize_fs_seguse(struct lfs *);
 
 /* lfs_kclean.c */
+extern struct lwp *lfs_cleaner_daemon;
 int lfs_cleanctl(struct lfs *, struct lfs_autoclean_params *);
 void lfs_cleanerd(void *);
 int lfs_rewrite_file(struct lfs *, ino_t *, int, bool, int *, int *);

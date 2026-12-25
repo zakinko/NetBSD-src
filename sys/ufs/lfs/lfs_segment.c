@@ -883,7 +883,18 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		/*
 		 * The normal case.  Write everything we've got.
 		 */
-		lfs_gather(fs, sp, vp, lfs_match_data);
+		if (lfs_gather(fs, sp, vp, lfs_match_data) > 0 &&
+		    vp->v_type == VREG) {
+			/*
+			 * These came from lfs_rewrite_file().  The pages can
+			 * hold the same blocks again, and can come after a
+			 * fragment, which has to be last in its FINFO.  Give
+			 * them a partial segment of their own.
+			 */
+			lfs_release_finfo(fs);
+			(void) lfs_writeseg(fs, sp);
+			lfs_acquire_finfo(fs, ip->i_number, ip->i_gen);
+		}
 		rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 		error = VOP_PUTPAGES(vp, 0, 0,
 				     PGO_CLEANIT | PGO_ALLPAGES | PGO_LOCKED);

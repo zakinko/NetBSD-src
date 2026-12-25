@@ -1081,11 +1081,11 @@ int
 lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 		 int *directp, int *offsetp)
 {
-	daddr_t hiblk, lbn;
+	daddr_t hiblk, lbn, daddr;
 	struct vnode *vp;
 	struct inode *ip;
 	struct buf *bp;
-	int i, error;
+	int i, size, error;
 
 	KASSERT(directp != NULL);
 	KASSERT(offsetp != NULL);
@@ -1119,7 +1119,23 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 				lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 			}
 
-			error = bread(vp, lbn, lfs_blksize(fs, ip, lbn), 0, &bp);
+			/*
+			 * Rewrite what is on the disk, at the size that it
+			 * has there.  The file can be longer by now, with
+			 * pages that were not written yet.
+			 */
+			error = VOP_BMAP(vp, lbn, NULL, &daddr, NULL);
+			if (error)
+				break;
+			if (daddr <= 0)
+				continue;
+			if (lbn < ULFS_NDADDR)
+				size = ip->i_lfs_fragsize[lbn];
+			else
+				size = lfs_sb_getbsize(fs);
+			if (size == 0)
+				continue;
+			error = bread(vp, lbn, size, 0, &bp);
 			if (error)
 				break;
 

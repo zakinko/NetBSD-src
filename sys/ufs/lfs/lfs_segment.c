@@ -2132,6 +2132,11 @@ lfs_newseg(struct lfs *fs)
 
 	++fs->lfs_nactive;
 	lfs_sb_setnextseg(fs, lfs_sntod(fs, sn));
+	printf("K seg %s f%x clean %d avail %jd rav %ld fav %ld act %d\n",
+	    curlwp->l_name ? curlwp->l_name : curproc->p_comm,
+	    fs->lfs_sp->seg_flags, lfs_sb_getnclean(fs),
+	    (intmax_t)lfs_sb_getavail(fs), fs->lfs_ravail, fs->lfs_favail,
+	    fs->lfs_nactive);
 	if (lfs_dostats) {
 		++lfs_stats.segsused;
 	}

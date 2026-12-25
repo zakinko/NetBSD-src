@@ -961,6 +961,7 @@ clean(struct lfs *fs)
 	}
 
 	oldsn = lfs_dtosn(fs, lfs_sb_getoffset(fs));
+	direct = offset = 0;
 
 	again = 0;
 	maxprio = maxeprio = -1;
@@ -1036,6 +1037,13 @@ clean(struct lfs *fs)
 		/* Don't clean this again immediately */
 		fs->lfs_lastcleaned = maxsn;
 	}
+
+	if (maxprio > thresh || nzero + nempty + nready > 0)
+		printf("K clean sn %d prio %ld/%ld zero %d empty %d ready %d err %d must %d accum %jd dir %d off %d clean %d avail %jd\n",
+		    maxsn, maxprio, thresh, nzero, nempty, nready, nerror,
+		    !!(fs->lfs_flags & LFS_MUSTCLEAN),
+		    (intmax_t)fs->lfs_clean_accum, direct, offset,
+		    lfs_sb_getnclean(fs), (intmax_t)lfs_sb_getavail(fs));
 
 	/*
 	 * If we are in dire straits but we have segments already

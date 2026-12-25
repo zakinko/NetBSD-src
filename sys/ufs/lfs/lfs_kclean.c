@@ -1142,7 +1142,8 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 
 			/* We cannot wait for the cleaner here. */
 			if (!lfs_fits(fs, lfs_btofsb(fs, size) +
-			    LFS_NRESERVE(fs))) {
+			    LFS_NRESERVE(fs) + fs->lfs_ravail +
+			    fs->lfs_favail)) {
 				error = ENOSPC;
 				break;
 			}
@@ -1163,7 +1164,12 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 			break;
 	}
 out:
-	lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
+	/*
+	 * This writes blocks of the Ifile each time.  If there was nothing
+	 * to rewrite, do not use up what is kept for the cleaner with them.
+	 */
+	if (*directp > 0)
+		lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 	*offsetp += lfs_btofsb(fs, fs->lfs_sp->bytes_written);
 	lfs_segunlock(fs);
 	lfs_cleanerunlock(fs);

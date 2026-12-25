@@ -1266,8 +1266,13 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 	KASSERT(offsetp != NULL);
 
 	*directp = 0;
-	if ((error = lfs_cleanerlock(fs)) != 0)
+
+	/* lfs_segwrite() may decide to make a checkpoint. */
+	lfs_writer_enter(fs, "rewritefile");
+	if ((error = lfs_cleanerlock(fs)) != 0) {
+		lfs_writer_leave(fs);
 		return error;
+	}
 	lfs_seglock(fs, 0);
 	for (i = 0; i < len; ++i) {
 		error = VFS_VGET(fs->lfs_ivnode->v_mount, inoa[i],
@@ -1310,6 +1315,14 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 				size = lfs_sb_getbsize(fs);
 			if (size == 0)
 				continue;
+
+			/* We cannot wait for the cleaner here. */
+			if (!lfs_fits(fs, lfs_btofsb(fs, size) +
+			    LFS_NRESERVE(fs))) {
+				error = ENOSPC;
+				break;
+			}
+
 			error = bread(vp, lbn, size, 0, &bp);
 			if (error)
 				break;
@@ -1330,6 +1343,7 @@ out:
 	*offsetp += lfs_btofsb(fs, fs->lfs_sp->bytes_written);
 	lfs_segunlock(fs);
 	lfs_cleanerunlock(fs);
+	lfs_writer_leave(fs);
 
 	return error;
 }

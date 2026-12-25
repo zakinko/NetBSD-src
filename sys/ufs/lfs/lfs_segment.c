@@ -1009,6 +1009,25 @@ lfs_update_iaddr(struct lfs *fs, struct inode *ip, daddr_t ndaddr)
 }
 
 /*
+ * The first dirty buffer of a file that is not in the segment being
+ * built, if any.  lfs_gather() leaves out those that are busy.
+ */
+static struct buf *
+lfs_first_ungathered(struct vnode *vp)
+{
+	struct buf *bp;
+
+	mutex_enter(vp->v_interlock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0)
+			break;
+	}
+	mutex_exit(vp->v_interlock);
+
+	return bp;
+}
+
+/*
  * Wait for another thread to finish with an Ifile block that still has
  * to be gathered.  lfs_gather() skips busy buffers, and the owner may
  * need the kernel lock, which we only give up by sleeping.  Return true
@@ -1289,7 +1308,9 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 		/* XXX IN_ALLMOD */
 		LFS_CLR_UINO(ip, IN_ACCESSED | IN_ACCESS | IN_CHANGE |
 			     IN_UPDATE | IN_MODIFY);
-		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din))
+		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din) &&
+		    (ip->i_number == LFS_IFILE_INUM ||
+		     lfs_first_ungathered(vp) == NULL))
 			LFS_CLR_UINO(ip, IN_MODIFIED);
 		else {
 			DLOG((DLOG_VNODE, "lfs_writeinode: ino %d: real "

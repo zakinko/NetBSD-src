@@ -960,6 +960,26 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		lfs_gather(fs, sp, vp, lfs_match_tindir);
 	}
 	lfs_release_finfo(fs);
+	if (!ifile && !cleaning && vp->v_type != VBLK) {
+		struct buf *bp;
+		static int ntold;
+
+		mutex_enter(&bufcache_lock);
+		LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+			if ((bp->b_flags & B_GATHERED) != 0 ||
+			    (bp->b_cflags & BC_BUSY) == 0 || ntold >= 200)
+				continue;
+			ntold++;
+			printf("busyckp ckp %d flush %d ino %d type %d "
+			    "lbn %jd by %s/%s pc %p\n", checkpointing,
+			    IS_FLUSHING(fs, vp), (int)ip->i_number,
+			    vp->v_type, (intmax_t)bp->b_lblkno,
+			    bp->b_dbg_lwp ? bp->b_dbg_lwp->l_proc->p_comm : "?",
+			    bp->b_dbg_lwp && bp->b_dbg_lwp->l_wmesg ?
+			    bp->b_dbg_lwp->l_wmesg : "-", bp->b_dbg_pc);
+		}
+		mutex_exit(&bufcache_lock);
+	}
 
 	return error;
 }

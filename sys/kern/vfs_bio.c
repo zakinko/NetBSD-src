@@ -754,6 +754,7 @@ bread(struct vnode *vp, daddr_t blkno, int size, int flags, buf_t **bpp)
 	bp = *bpp = bio_doread(vp, blkno, size, 0);
 	if (bp == NULL)
 		return SET_ERROR(ENOMEM);
+	bp->b_dbg_pc = __builtin_return_address(0);
 
 	/* Wait for the read to complete, and return result. */
 	error = biowait(bp);
@@ -1271,6 +1272,8 @@ loop:
 	}
 	BIO_SETPRIO(bp, BPRIO_DEFAULT);
 	SDT_PROBE4(io, kernel, , getblk__done,  vp, blkno, size, bp);
+	bp->b_dbg_lwp = curlwp;
+	bp->b_dbg_pc = __builtin_return_address(0);
 	return bp;
 }
 

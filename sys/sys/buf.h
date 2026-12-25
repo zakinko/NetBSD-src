@@ -162,6 +162,8 @@ struct buf {
 	kcondvar_t		b_done;		/* o: waiting on completion */
 	u_int			b_oflags;	/* o: BO_* flags */
 	kmutex_t		*b_objlock;	/* o: completion lock */
+	struct lwp		*b_dbg_lwp;	/* test only: who has it */
+	void			*b_dbg_pc;
 };
 
 /*

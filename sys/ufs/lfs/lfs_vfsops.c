@@ -2238,7 +2238,6 @@ lfs_gop_write(struct vnode *vp, struct vm_page **pgs, int npages,
 	 * We can't write the pages, for whatever reason.
 	 * Clean up after ourselves, and make the caller try again.
 	 */
-	mutex_enter(vp->v_interlock);
 
 	/* Tell why we're here, if we know */
 	if (failreason != NULL) {
@@ -2250,6 +2249,7 @@ lfs_gop_write(struct vnode *vp, struct vm_page **pgs, int npages,
  		      pgs[0]->offset, eof, npages));
 	}
 
+	rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 	for (i = 0; i < npages; i++) {
 		pg = pgs[i];
 
@@ -2275,7 +2275,7 @@ lfs_gop_write(struct vnode *vp, struct vm_page **pgs, int npages,
 		      pg->loan_count));
 	}
 	uvm_page_unbusy(pgs, npages);
-	mutex_exit(vp->v_interlock);
+	rw_exit(vp->v_uobj.vmobjlock);
 	return EAGAIN;
 }
 

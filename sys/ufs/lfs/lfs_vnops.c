@@ -2277,8 +2277,10 @@ lfs_fcntl(void *v)
 		}
 
 		for (i = 0; i < inotbl.len; i++) {
-			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino)
-			return EINVAL;
+			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino) {
+				lfs_free(fs, inoa, LFS_NB_BLKIOV);
+				return EINVAL;
+			}
 		}
 
 		direct = offset = 0;

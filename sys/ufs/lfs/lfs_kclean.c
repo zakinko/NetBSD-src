@@ -942,6 +942,7 @@ clean(struct lfs *fs)
 	uint32_t __debugused segflags = 0;
 	daddr_t oldsn, bfree, avail;
 	int direct, offset;
+	bool starved;
 
 	mutex_enter(&lfs_lock);
 	func = fs->lfs_clean_selector;
@@ -949,8 +950,15 @@ clean(struct lfs *fs)
 	if (func == NULL)
 		return 1; /* Run again so we get cleaned up immediately */
 
+	/*
+	 * If a new file does not fit, someone is or will be waiting for
+	 * us in lfs_reserve(), and any gain is worth it.
+	 */
+	starved = !lfs_fits(fs, LFS_NRESERVE(fs) + fs->lfs_ravail +
+	    fs->lfs_favail);
+
 	thresh = fs->lfs_autoclean.thresh;
-	if (fs->lfs_flags & LFS_MUSTCLEAN)
+	if ((fs->lfs_flags & LFS_MUSTCLEAN) || starved)
 		thresh = 0;
 	else if (thresh < 0) {
 		/*
@@ -1074,7 +1082,8 @@ clean(struct lfs *fs)
 		clean_checkpoint(fs);
 		fs->lfs_clean_accum = 0;
 	} else if (lfs_dtosn(fs, lfs_sb_getoffset(fs)) != oldsn
-		   || nempty + nready > LFS_MAX_ACTIVE) { /* XXX arbitrary */
+		   || nempty + nready > LFS_MAX_ACTIVE /* XXX arbitrary */
+		   || (starved && nempty + nready + nzero > 0)) {
 		DLOG((DLOG_CLEAN, "write to promote empty segments\n"));
 		clean_checkpoint(fs);
 		fs->lfs_clean_accum = 0;

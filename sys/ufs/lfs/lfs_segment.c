@@ -821,6 +821,34 @@ lfs_segwrite(struct mount *mp, int flags)
 }
 
 /*
+ * Wait, for a second at most, until another thread releases a dirty
+ * buffer that is still to be gathered.  lfs_gather() leaves out busy
+ * buffers, and the owner may need the kernel lock, which we only give up
+ * by sleeping.  Return true if a buffer was released.
+ */
+static bool
+lfs_wait_busy(struct lfs *fs, struct vnode *vp)
+{
+	struct buf *bp;
+	int error;
+
+	ASSERT_SEGLOCK(fs);
+	error = EWOULDBLOCK;
+	mutex_enter(&bufcache_lock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0 &&
+		    (bp->b_cflags & BC_BUSY) != 0) {
+			/* bp may be gone after this; do not touch it */
+			error = bbusy(bp, false, hz, NULL);
+			break;
+		}
+	}
+	mutex_exit(&bufcache_lock);
+
+	return error == EPASSTHROUGH;
+}
+
+/*
  * Write the dirty blocks associated with a vnode.
  */
 int
@@ -1066,7 +1094,9 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 			sp->idp = NULL;
 			lfs_sb_setidaddr(fs, 0x0);
 		}
-		++count;
+		/* Do not count a pass that waited for a block and got it. */
+		if (!lfs_wait_busy(fs, vp))
+			++count;
 		/*
 		 * We might need to gather another block for each
 		 * of the Ifile's segment blocks, if each of the

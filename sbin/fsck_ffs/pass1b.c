@@ -39,6 +39,7 @@ __RCSID("$NetBSD: pass1b.c,v 1.24 2023/01/07 19:41:29 chs Exp $");
 #endif /* not lint */
 
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 
 #include <ufs/ufs/dinode.h>
@@ -62,7 +63,6 @@ pass1b(void)
 	ino_t inumber;
 
 	memset(&idesc, 0, sizeof(struct inodesc));
-	idesc.id_type = ADDR;
 	idesc.id_func = pass1bcheck;
 	duphead = duplist;
 	inumber = 0;
@@ -86,6 +86,10 @@ pass1b(void)
 			idesc.id_number = inumber;
 			idesc.id_uid = iswap32(DIP(dp, uid));
 			idesc.id_gid = iswap32(DIP(dp, gid));
+			if (iswap32(DIP(dp, flags)) & SF_SNAPSHOT)
+				idesc.id_type = SNAP;
+			else
+				idesc.id_type = ADDR;
 			if (inoinfo(inumber)->ino_state != USTATE &&
 			    (ckinode(dp, &idesc) & STOP))
 				return;
@@ -102,6 +106,11 @@ pass1bcheck(struct inodesc *idesc)
 	struct dups *dlp;
 	int nfrags, res = KEEPON;
 	daddr_t blkno = idesc->id_blkno;
+
+	/* In a snapshot these are marks, not blocks. See pass1check(). */
+	if (idesc->id_type == SNAP &&
+	    (blkno == BLK_NOCOPY || blkno == BLK_SNAP))
+		return (KEEPON);
 
 	for (nfrags = idesc->id_numfrags; nfrags > 0; blkno++, nfrags--) {
 		if (chkrange(blkno, 1))

@@ -43,13 +43,36 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_quota2.c,v 1.7 2020/01/17 20:08:10 ad Exp $");
 #include <ufs/ffs/ffs_extern.h>
 #include <ufs/ffs/fs.h>
 
+/*
+ * Open the quota file of one type.  It is a system vnode, so that it does
+ * not keep an unmount from flushing the other files first.
+ */
+static int
+ffs_quota2_open(struct mount *mp, int type)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct vnode *vp;
+	int error;
+
+	error = VFS_VGET(mp, ump->um_fs->fs_quotafile[type], LK_EXCLUSIVE,
+	    &vp);
+	if (error)
+		return error;
+	ump->um_quotas[type] = vp;
+	mutex_enter(vp->v_interlock);
+	vp->v_vflag |= VV_SYSTEM;
+	vp->v_writecount++;
+	mutex_exit(vp->v_interlock);
+	VOP_UNLOCK(vp);
+	return 0;
+}
+
 int
 ffs_quota2_mount(struct mount *mp)
 {
 	struct ufsmount *ump = VFSTOUFS(mp);
 	struct fs *fs = ump->um_fs;
 	int error;
-	struct vnode *vp;
 	struct lwp *l = curlwp;
 
 	if ((fs->fs_flags & FS_DOQUOTA2) == 0)
@@ -78,24 +101,17 @@ ffs_quota2_mount(struct mount *mp)
 
 	if (fs->fs_quota_flags & FS_Q2_DO_TYPE(USRQUOTA) &&
 	    ump->um_quotas[USRQUOTA] == NULLVP) {
-		error = VFS_VGET(mp, fs->fs_quotafile[USRQUOTA],
-		    LK_EXCLUSIVE, &vp);
+		error = ffs_quota2_open(mp, USRQUOTA);
 		if (error) {
 			printf("%s: can't vget() user quota inode: %d\n",
 			    mp->mnt_stat.f_mntonname, error);
 			return error;
 		}
-		ump->um_quotas[USRQUOTA] = vp;
 		ump->um_cred[USRQUOTA] = l->l_cred;
-		mutex_enter(vp->v_interlock);
-		vp->v_writecount++;
-		mutex_exit(vp->v_interlock);
-		VOP_UNLOCK(vp);
 	}
 	if (fs->fs_quota_flags & FS_Q2_DO_TYPE(GRPQUOTA) &&
 	    ump->um_quotas[GRPQUOTA] == NULLVP) {
-		error = VFS_VGET(mp, fs->fs_quotafile[GRPQUOTA],
-		    LK_EXCLUSIVE, &vp);
+		error = ffs_quota2_open(mp, GRPQUOTA);
 		if (error) {
 			vn_close(ump->um_quotas[USRQUOTA],
 			    FREAD|FWRITE, l->l_cred);
@@ -103,15 +119,35 @@ ffs_quota2_mount(struct mount *mp)
 			    mp->mnt_stat.f_mntonname, error);
 			return error;
 		}
-		ump->um_quotas[GRPQUOTA] = vp;
 		ump->um_cred[GRPQUOTA] = l->l_cred;
-		mutex_enter(vp->v_interlock);
-		vp->v_vflag |= VV_SYSTEM;
-		vp->v_writecount++;
-		mutex_exit(vp->v_interlock);
-		VOP_UNLOCK(vp);
 	}
 
 	mp->mnt_flag |= MNT_QUOTA;
 	return 0;
+}
+
+/*
+ * The unmount or the update to read-only failed after quota2_umount().
+ * Turn the quotas on again.
+ */
+void
+ffs_quota2_resume(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct fs *fs = ump->um_fs;
+	int error, i;
+
+	if (fs->fs_ronly != 0 || (ump->um_flags & UFS_QUOTA2OFF) == 0)
+		return;
+	ump->um_flags &= ~UFS_QUOTA2OFF;
+
+	for (i = 0; i < MAXQUOTAS; i++) {
+		if ((fs->fs_quota_flags & FS_Q2_DO_TYPE(i)) == 0 ||
+		    ump->um_quotas[i] != NULLVP)
+			continue;
+		error = ffs_quota2_open(mp, i);
+		if (error)
+			printf("%s: can't open quota file %d again: %d\n",
+			    mp->mnt_stat.f_mntonname, i, error);
+	}
 }

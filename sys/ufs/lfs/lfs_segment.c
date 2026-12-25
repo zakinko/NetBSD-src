@@ -858,7 +858,7 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 	int i, frag;
 	SEGSUM *ssp;
 	int error;
-	bool ifile, rolling, checkpointing, cleaning;
+	bool ifile, rolling, checkpointing, cleaning, need_all;
 
 	ASSERT_SEGLOCK(fs);
 	error = 0;
@@ -869,6 +869,15 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		&& curproc->p_pid == fs->lfs_rfpid;
 	checkpointing = (sp->seg_flags & SEGM_CKP);
 	cleaning = (sp->seg_flags & SEGM_CLEAN);
+
+	/*
+	 * A checkpoint and lfs_vflush() need all blocks of the file, also
+	 * those that someone is reading right now.
+	 */
+	need_all = !ifile && vp->v_type != VBLK &&
+	    (checkpointing || IS_FLUSHING(fs, vp));
+	while (need_all && lfs_wait_busy(fs, vp))
+		continue;
 	
 	lfs_acquire_finfo(fs, ip->i_number, ip->i_gen);
 
@@ -955,6 +964,8 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 	    "lfs_writefile: more than one fragment! frag=%d", frag);
 	if (IS_FLUSHING(fs, vp) || ifile ||
 	    (frag == 0 && (lfs_writeindir || checkpointing))) {
+		while (need_all && lfs_wait_busy(fs, vp))
+			continue;
 		lfs_gather(fs, sp, vp, lfs_match_indir);
 		lfs_gather(fs, sp, vp, lfs_match_dindir);
 		lfs_gather(fs, sp, vp, lfs_match_tindir);

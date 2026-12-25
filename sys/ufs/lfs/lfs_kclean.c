@@ -1163,8 +1163,12 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 			break;
 	}
 out:
+	printf("K rewr %d err %d direct %d clean %d avail %jd\n", len, error,
+	    *directp, lfs_sb_getnclean(fs), (intmax_t)lfs_sb_getavail(fs));
 	lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 	*offsetp += lfs_btofsb(fs, fs->lfs_sp->bytes_written);
+	printf("K rewr end clean %d avail %jd\n", lfs_sb_getnclean(fs),
+	    (intmax_t)lfs_sb_getavail(fs));
 	lfs_segunlock(fs);
 	lfs_cleanerunlock(fs);
 	lfs_writer_leave(fs);

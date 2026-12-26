@@ -695,9 +695,6 @@ finfo_func_checkempty(struct lfs_finfofuncarg *lffa)
 	 * to a live file.  Skip over it and continue.
 	 */
 	if (error || VTOI(vp)->i_gen != gen) {
-		if (error == 0)
-			error = ESTALE;
-		
 		if (vp != NULL) {
 			VOP_UNLOCK(vp);
 			vrele(vp);
@@ -708,7 +705,7 @@ finfo_func_checkempty(struct lfs_finfofuncarg *lffa)
 			+ lfs_fi_getlastlength(fs, fip);
 		*offsetp += lfs_btofsb(fs, bytes);
 		
-		return error;
+		return ESTALE;
 	}
 
 	/*

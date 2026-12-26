@@ -472,6 +472,16 @@ lfs_rewrite_segment(struct lfs *fs, int sn, int *fragsp, kauth_cred_t cred, stru
 
 	ASSERT_SEGLOCK(fs);
 
+	/* Test: these cannot be cleaned */
+	if (sn >= 8 && sn < 12) {
+		static unsigned n;
+
+		n++;
+		if ((n & (n - 1)) == 0)
+			printf("TRY segment %d, %u tries\n", sn, n);
+		return 0;
+	}
+
 	offset = startpseg = lfs_sntod(fs, sn);
 	lfs_skip_superblock(fs, &offset);
 	endpseg = lfs_sntod(fs, sn + 1);

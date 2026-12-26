@@ -924,6 +924,8 @@ clean(struct lfs *fs)
 	uint32_t __debugused segflags = 0;
 	daddr_t oldsn, bfree, avail;
 	int direct, offset;
+	bool must = (fs->lfs_flags & LFS_MUSTCLEAN) != 0;
+	bool retry;
 
 	mutex_enter(&lfs_lock);
 	func = fs->lfs_clean_selector;
@@ -931,9 +933,16 @@ clean(struct lfs *fs)
 	if (func == NULL)
 		return 1; /* Run again so we get cleaned up immediately */
 
+	/*
+	 * To get a segment back takes two checkpoints, and these write the
+	 * inode of the Ifile and some of its blocks.  Do not take a segment
+	 * that gives less than that even if we have to clean.  Only the
+	 * greedy selector returns bytes.
+	 */
 	thresh = fs->lfs_autoclean.thresh;
-	if (fs->lfs_flags & LFS_MUSTCLEAN)
-		thresh = 0;
+	if (must)
+		thresh = fs->lfs_autoclean.mode == LFS_CLEANMODE_GREEDY ?
+		    lfs_sb_getsumsize(fs) + 5 * lfs_sb_getbsize(fs) : 0;
 	else if (thresh < 0) {
 		/*
 		 * Compute a priority threshold based on availability ratio.
@@ -1017,11 +1026,26 @@ clean(struct lfs *fs)
 	/*
 	 * If there were nothing but error segments, clear error.
 	 * We will wait to try again.
+	 *
+	 * Mostly a file was locked when a segment got its mark, and it can
+	 * be nearly empty.  If somebody waits for space, do not put these
+	 * off until all others are full to the last block: try them when no
+	 * other one is worth cleaning, or when the best of them gives more.
+	 * In that case take two others first for each mark, as some may never
+	 * come clean and must not use up our time.  If nobody waits, do not
+	 * start over, or we would clean for ever.
 	 */
-	if (maxprio == 0 && maxeprio > 0) {
+	if (must || fs->lfs_nospace > 0)
+		retry = maxeprio > thresh && (maxprio <= thresh ||
+		    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror));
+	else
+		retry = maxprio == 0 && maxeprio > 0;
+	if (retry) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);
+		fs->lfs_lastcleaned = (uint32_t)-1;
+		fs->lfs_ntried = 0;
 	}
 	
 	/* Rewrite the highest-priority segment */
@@ -1035,6 +1059,7 @@ clean(struct lfs *fs)
 
 		/* Don't clean this again immediately */
 		fs->lfs_lastcleaned = maxsn;
+		++fs->lfs_ntried;
 	}
 
 	/*

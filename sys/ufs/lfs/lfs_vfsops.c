@@ -1241,6 +1241,8 @@ lfs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 	}
 	/* Set lastcleaned to an invalid value */
 	fs->lfs_lastcleaned = (uint32_t)-1;
+	fs->lfs_ntried = 0;
+	fs->lfs_nospace = 0;
 
 	if (rfw && !ronly) {
 		/* Roll forward */

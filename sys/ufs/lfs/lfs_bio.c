@@ -241,8 +241,10 @@ lfs_reserveavail(struct lfs *fs, struct vnode *vp,
 		if (lfs_fits(fs, fsb + fs->lfs_ravail + fs->lfs_favail))
 			break;
 
+		++fs->lfs_nospace;
 		error = mtsleep(&fs->lfs_availsleep, PCATCH | PUSER,
 				"lfs_reserve", 0, &lfs_lock);
+		--fs->lfs_nospace;
 		if (error) {
 			mutex_exit(&lfs_lock);
 			return error;
@@ -401,8 +403,17 @@ lfs_availwait(struct lfs *fs, int fsb)
 
 		lfs_wakeup_cleaner(fs);
 		KASSERTMSG(!LFS_SEGLOCK_HELD(fs), "lfs_availwait: deadlock");
-		error = tsleep(&fs->lfs_availsleep, PCATCH | PUSER,
-			       "cleaner", 0);
+		mutex_enter(&lfs_lock);
+		/* Cleaner might have run while we were reading, check again */
+		if (lfs_fits(fs, fsb)) {
+			mutex_exit(&lfs_lock);
+			break;
+		}
+		++fs->lfs_nospace;
+		error = mtsleep(&fs->lfs_availsleep, PCATCH | PUSER,
+				"cleaner", 0, &lfs_lock);
+		--fs->lfs_nospace;
+		mutex_exit(&lfs_lock);
 		if (error)
 			return (error);
 	}

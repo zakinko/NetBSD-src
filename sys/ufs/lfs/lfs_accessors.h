@@ -1511,12 +1511,24 @@ lfs_blocks_sub(STRUCT_LFS *fs, union lfs_blocks *bp1, union lfs_blocks *bp2)
 	(lfs_sb_getdmeta(F) * (int64_t)lfs_sb_getnclean(F)) / 		\
 	(lfs_sb_getnseg(F))))
 
+/*
+ * Estimate the space that is lost since a full block does not fit in what is
+ * left at the end of a segment, as if each had one summary and full blocks
+ * only.  It is in lfs_bfree, as fsck_lfs(8) expects, but lfs_avail is reduced
+ * by it when the segment is full, so it must not be promised to anyone.
+ */
+#define LFS_EST_SEGPAD(F)						\
+	((int64_t)(lfs_sb_getnseg(F) - lfs_sb_getminfreeseg(F)) *	\
+	 lfs_btofsb(F, (lfs_segsize(F) - lfs_sb_getsumsize(F)) %	\
+		    lfs_sb_getbsize(F)))
+
 /* Estimate total size of the disk not including metadata */
 #define LFS_EST_NONMETA(F) (lfs_sb_getdsize(F) - lfs_sb_getdmeta(F) - LFS_EST_CMETA(F))
 
 /* Estimate number of blocks actually available for writing */
-#define LFS_EST_BFREE(F) (lfs_sb_getbfree(F) > LFS_EST_CMETA(F) ?	     \
-			  lfs_sb_getbfree(F) - LFS_EST_CMETA(F) : 0)
+#define LFS_EST_BFREE(F)						\
+	(lfs_sb_getbfree(F) > LFS_EST_CMETA(F) + LFS_EST_SEGPAD(F) ?	\
+	 lfs_sb_getbfree(F) - LFS_EST_CMETA(F) - LFS_EST_SEGPAD(F) : 0)
 
 /* Amount of non-meta space not available to mortal man */
 #define LFS_EST_RSVD(F) ((LFS_EST_NONMETA(F) *			     \

@@ -229,6 +229,7 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 	size_t bc;
 	int obufsize, odb;
 	int usepc;
+	bool rewrite = false;
 
 	if (ovp->v_type == VCHR || ovp->v_type == VBLK ||
 	    ovp->v_type == VFIFO || ovp->v_type == VSOCK) {
@@ -421,6 +422,8 @@ lfs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 					    -lfs_btofsb(fs, (2 * ULFS_NIADDR + 3) << lfs_sb_getbshift(fs)));
 				goto errout;
 			}
+			rewrite = xlbn < ULFS_NDADDR &&
+			    lfs_fragroundup(fs, offset) < size;
 		}
 	}
 
@@ -613,9 +616,23 @@ done:
 #if defined(LFS_QUOTA) || defined(LFS_QUOTA2)
 	(void) lfs_chkdq(oip, -blocksreleased, NOCRED, 0);
 #endif
+	genfs_node_unlock(ovp);
+
+	/*
+	 * The flush above wrote the last block at its old size and left it
+	 * clean, so the inode and the segment would keep counting the
+	 * fragments past the new end.  Dirty it again; when it is written
+	 * at its new size, lfs_update_single() gives them back.
+	 */
+	if (rewrite) {
+		error = ulfs_balloc_range(ovp, length - 1, 1, cred,
+		    ioflag & IO_SYNC ? B_SYNC : 0);
+		if (error && !allerror)
+			allerror = error;
+	}
+
 	lfs_reserve(fs, ovp, NULL,
 	    -lfs_btofsb(fs, (2 * ULFS_NIADDR + 3) << lfs_sb_getbshift(fs)));
-	genfs_node_unlock(ovp);
   errout:
 	oip->i_lfs_hiblk = lfs_lblkno(fs, oip->i_size + lfs_sb_getbsize(fs) - 1) - 1;
 	if (ovp != fs->lfs_ivnode)

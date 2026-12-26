@@ -52,6 +52,7 @@ __KERNEL_RCSID(0, "$NetBSD: lfs_kclean.c,v 1.6 2026/09/23 17:47:52 perseant Exp 
 #include <ufs/lfs/lfs_kernel.h>
 #include <ufs/lfs/lfs_extern.h>
 
+unsigned lfs_why[8];
 static int ino_func_setclean(struct lfs_inofuncarg *);
 static int finfo_func_rewrite(struct lfs_finfofuncarg *);
 static int finfo_func_setclean(struct lfs_finfofuncarg *);
@@ -112,6 +113,9 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		if (ino == LFS_IFILE_INUM) {
 			/* Check address against superblock */
 			true_addr = lfs_sb_getidaddr(fs);
+		} else if (ino >= LFS_MAXINO(fs)) {
+			/* See the comment in ino_func_checkempty. */
+			continue;
 		} else {
 			/* Not ifile.  Check address against ifile. */
 			LFS_IENTRY(ifp, fs, ino, ibp);
@@ -121,14 +125,13 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		if (offset != true_addr)
 			continue;
 
-		LFS_ASSERT_MAXINO(fs, ino);
-
 		/* XXX We can use fastvget here! */
 
 		/*
 		 * An inode we need to relocate.
-		 * Get it if we can.
+		 * Get it if we can.  If not, go on with the others.
 		 */
+		error = 0;
 		if (ino == LFS_IFILE_INUM)
 			vp = fs->lfs_ivnode;
 		else
@@ -145,7 +148,7 @@ ino_func_setclean(struct lfs_inofuncarg *lifa)
 		}
 	}
 
-	return error;
+	return 0;
 }
 
 static int
@@ -185,6 +188,9 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 		if (ino == LFS_IFILE_INUM) {
 			/* Check address against superblock */
 			true_addr = lfs_sb_getidaddr(fs);
+		} else if (ino >= LFS_MAXINO(fs)) {
+			/* See the comment in ino_func_checkempty. */
+			continue;
 		} else {
 			/* Not ifile.  Check address against ifile. */
 			LFS_IENTRY(ifp, fs, ino, ibp);
@@ -196,8 +202,6 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 
 		if (ino == LFS_IFILE_INUM)
 			continue;
-
-		LFS_ASSERT_MAXINO(fs, ino);
 
 		/* XXX We can use fastvget here! */
 
@@ -225,7 +229,7 @@ ino_func_rewrite(struct lfs_inofuncarg *lifa)
 
 	}
 
-	return error;
+	return 0;
 }
 
 static int
@@ -326,14 +330,21 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 	error = 0;
 	if (ino == LFS_IFILE_INUM)
 		vp = fs->lfs_ivnode;
-	else {
-		LFS_ASSERT_MAXINO(fs, ino);
+	else if (ino >= LFS_MAXINO(fs)) {
+		/* See the comment in ino_func_checkempty. */
+		vp = NULL;
+		error = ESTALE;
+	} else {
 		error = check_clean_list(fs, ino);
-		if (error)
+		if (error) {
 			vp = NULL;
-		else
+			lfs_why[0]++;
+		} else {
 			error = VFS_VGET(fs->lfs_ivnode->v_mount, ino,
 					 LK_EXCLUSIVE|LK_NOWAIT, &vp);
+			if (error)
+				lfs_why[1]++;
+		}
 	}
 
 	/*
@@ -344,9 +355,8 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 	 * XXX as we are sure that we are moving *only* the old data---?
 	 */
 	if (error || VTOI(vp)->i_gen != gen || (vp->v_uflag & VU_DIROP)) {
-		if (error == 0)
-			error = ESTALE;
-		
+		if (!error)
+			lfs_why[VTOI(vp)->i_gen != gen ? 2 : 3]++;
 		if (vp != NULL && vp != fs->lfs_ivnode) {
 			VOP_UNLOCK(vp);
 			vrele(vp);
@@ -355,8 +365,9 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 		bytes = ((lfs_fi_getnblocks(fs, fip) - 1) << lfs_sb_getbshift(fs))
 			+ lfs_fi_getlastlength(fs, fip);
 		*offsetp += lfs_btofsb(fs, bytes);
-		
-		return error;
+
+		/* Anything else ends the walk through the partial segment. */
+		return ESTALE;
 	}
 
 	/*
@@ -379,6 +390,7 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 			lbn = lfs_fi_getblock(fs, fip, j);
 			error = rewrite_block(fs, vp, lbn, *offsetp,
 					      size, &have_finfo);
+			lfs_why[error == ESTALE ? 4 : error ? 5 : 6]++;
 			if (error == ESTALE)
 				error = 0;
 			if (fragsp != NULL && error == 0)
@@ -428,8 +440,11 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 	error = 0;
 	if (ino == LFS_IFILE_INUM)
 		vp = fs->lfs_ivnode;
-	else {
-		LFS_ASSERT_MAXINO(fs, ino);
+	else if (ino >= LFS_MAXINO(fs)) {
+		/* See the comment in ino_func_checkempty. */
+		vp = NULL;
+		error = ESTALE;
+	} else {
 		error = VFS_VGET(fs->lfs_ivnode->v_mount, ino,
 				 LK_EXCLUSIVE|LK_NOWAIT, &vp);
 	}
@@ -451,7 +466,7 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 		+ lfs_fi_getlastlength(fs, fip);
 	*offsetp += lfs_btofsb(fs, bytes);
 	
-	return error;
+	return 0;
 }
 
 /*
@@ -460,21 +475,23 @@ finfo_func_setclean(struct lfs_finfofuncarg *lffa)
 int
 lfs_rewrite_segment(struct lfs *fs, int sn, int *fragsp, kauth_cred_t cred, struct lwp *l)
 {
-	daddr_t ooffset, offset, endpseg;
+	daddr_t ooffset, offset, startpseg, endpseg;
+	int error;
 
 	ASSERT_SEGLOCK(fs);
 
-	offset = lfs_sntod(fs, sn);
+	offset = startpseg = lfs_sntod(fs, sn);
 	lfs_skip_superblock(fs, &offset);
 	endpseg = lfs_sntod(fs, sn + 1);
 	
-	while (offset > 0 && offset != endpseg) {
-		/* First check summary validity (XXX unnecessary?) */
+	/* At its end lfs_parse_pseg() moves on to the next one in the log. */
+	while (offset >= startpseg && offset < endpseg) {
+		/* First check that it can be read and the checksums. */
 		ooffset = offset;
-		lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
+		error = lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
 			     NULL, NULL, CKSEG_CKSUM, NULL);
-		if (offset == ooffset)
-			break;
+		if (error)
+			return error;
 
 		/*
 		 * Valid, proceed.
@@ -511,7 +528,7 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 	int i, error;
 	struct buf *bp;
 	SEGUSE *sup;
-	daddr_t offset, endpseg;
+	daddr_t ooffset, offset, startpseg, endpseg;
 	
 	ASSERT_NO_SEGLOCK(fs);
 	
@@ -541,11 +558,17 @@ lfs_rewrite_segments(struct lfs *fs, int *snn, int len, int *directp, int *offse
 		if (error)
 			break;
 
-		offset = lfs_sntod(fs, snn[i]);
+		offset = startpseg = lfs_sntod(fs, snn[i]);
 		lfs_skip_superblock(fs, &offset);
 		endpseg = lfs_sntod(fs, snn[i] + 1);
 		
-		while (offset > 0 && offset != endpseg) {
+		while (offset >= startpseg && offset < endpseg) {
+			/* lfs_rewrite_segment() will stop here too. */
+			ooffset = offset;
+			if (lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
+				       NULL, NULL, CKSEG_CKSUM, NULL) != 0)
+				break;
+			offset = ooffset;
 			lfs_parse_pseg(fs, &offset, 0, cred, NULL, l,
 				       ino_func_setclean, finfo_func_setclean,
 				       CKSEG_NONE, NULL);
@@ -680,7 +703,7 @@ finfo_func_checkempty(struct lfs_finfofuncarg *lffa)
 	 * to a live file.  Skip over it and continue.
 	 */
 	if (error || VTOI(vp)->i_gen != gen) {
-		if (error == 0)
+		if (error == 0 || error == ENOENT || error == EBUSY)
 			error = ESTALE;
 		
 		if (vp != NULL) {
@@ -868,7 +891,7 @@ lfs_cleanerd(void *arg)
 				} else
 					++lfsc;
 				mutex_exit(&lfs_lock);
-				cleaned_something += clean(fs);
+				cleaned_something += lfs_clean(fs);
 			}
  		}
 		if (lfsc == 0) {
@@ -895,6 +918,35 @@ lfs_cleanerd(void *arg)
 }
 
 /*
+ * Clean, unless somebody else does.  Mostly this is called by lfs_cleanerd(),
+ * but see lfs_segunlock_relock().
+ */
+int
+lfs_clean(struct lfs *fs)
+{
+	int again;
+
+	mutex_enter(&lfs_lock);
+	if (fs->lfs_cleanlwp != NULL) {
+		mutex_exit(&lfs_lock);
+		return 0;
+	}
+	fs->lfs_cleanlwp = curlwp;
+	mutex_exit(&lfs_lock);
+
+	again = clean(fs);
+
+	mutex_enter(&lfs_lock);
+	fs->lfs_cleanlwp = NULL;
+	mutex_exit(&lfs_lock);
+
+	return again;
+}
+
+struct lfs_cleanlog lfs_cleanlog[32];
+unsigned lfs_cleanlogn;
+
+/*
  * Look at the file system to see whether it needs cleaning, and if it does,
  * clean a segment.
  */
@@ -916,9 +968,16 @@ clean(struct lfs *fs)
 	if (func == NULL)
 		return 1; /* Run again so we get cleaned up immediately */
 
+	/*
+	 * To get a segment back takes two checkpoints, and these write the
+	 * inode of the Ifile and some of its blocks.  Do not take a segment
+	 * that gives less than that even if we have to clean.  Only the
+	 * greedy selector returns bytes.
+	 */
 	thresh = fs->lfs_autoclean.thresh;
 	if (fs->lfs_flags & LFS_MUSTCLEAN)
-		thresh = 0;
+		thresh = fs->lfs_autoclean.mode == LFS_CLEANMODE_GREEDY ?
+		    lfs_sb_getsumsize(fs) + 5 * lfs_sb_getbsize(fs) : 0;
 	else if (thresh < 0) {
 		/*
 		 * Compute a priority threshold based on availability ratio.
@@ -987,6 +1046,15 @@ clean(struct lfs *fs)
 	       maxsn, maxprio, (unsigned long)thresh,
 	       (unsigned long)segflags));
 
+	lfs_cleanlog[lfs_cleanlogn % 32].nclean = nclean;
+	lfs_cleanlog[lfs_cleanlogn % 32].nzero = nzero;
+	lfs_cleanlog[lfs_cleanlogn % 32].nmark = nempty + nready;
+	lfs_cleanlog[lfs_cleanlogn % 32].prio = maxprio;
+	lfs_cleanlog[lfs_cleanlogn % 32].must = !!(fs->lfs_flags & LFS_MUSTCLEAN);
+	lfs_cleanlog[lfs_cleanlogn % 32].avail = lfs_sb_getavail(fs);
+	lfs_cleanlog[lfs_cleanlogn % 32].s[0] = 0;
+	lfs_cleanlogn++;
+
 	/*
 	 * If we are trying to clean the segment we cleaned last,
 	 * cleaning did not work.  Mark this segment SEGUSE_ERROR
@@ -1000,20 +1068,29 @@ clean(struct lfs *fs)
 	}
 
 	/*
-	 * If there were nothing but error segments, clear error.
-	 * We will wait to try again.
+	 * If only error segments are worth cleaning, clear error.
+	 * We will wait to try again, also the one that we tried last.
+	 * Mostly a file was locked then, and these can be nearly empty.
 	 */
-	if (maxprio == 0 && maxeprio > 0) {
+	if (maxprio <= thresh && maxeprio > thresh) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);
+		fs->lfs_lastcleaned = (uint32_t)-1;
 	}
 	
 	/* Rewrite the highest-priority segment */
 	if (maxprio > thresh) {
 		direct = offset = 0;
-		(void)lfs_rewrite_segments(fs, &maxsn, 1,
+		memset(lfs_why, 0, sizeof(lfs_why));
+		int e = lfs_rewrite_segments(fs, &maxsn, 1,
 					   &direct, &offset, curlwp);
+		LFS_SEGENTRY(sup, fs, maxsn, bp);
+		snprintf(lfs_cleanlog[(lfs_cleanlogn - 1) % 32].s, 120,
+		    "seg %d err %d left %u notlisted %u locked %u gen %u dirop %u elsewhere %u failed %u moved %u",
+		    maxsn, e, sup->su_nbytes, lfs_why[0], lfs_why[1], lfs_why[2],
+		    lfs_why[3], lfs_why[4], lfs_why[5], lfs_why[6]);
+		LFS_RELEASESEGENTRY(sup, fs, maxsn, bp);
 		DLOG((DLOG_CLEAN, "  direct=%d offset=%d\n", direct, offset));
 		again += direct;
 		fs->lfs_clean_accum += offset;
@@ -1024,10 +1101,12 @@ clean(struct lfs *fs)
 
 	/*
 	 * If we are in dire straits but we have segments already
-	 * empty, force a double checkpoint to reclaim them.
+	 * empty, force a double checkpoint to reclaim them.  Those that
+	 * no checkpoint has marked yet count, too: if nobody else makes one,
+	 * we would clean segment after segment until none is left to write to.
 	 */
 	if (fs->lfs_flags & LFS_MUSTCLEAN) {
-		if (nready + nempty > 0) {
+		if (nready + nempty + nzero > 0) {
 			DLOG((DLOG_CLEAN, "force checkpoint with nready=%d nempty=%d nzero=%d\n",
 				nready, nempty, nzero));
 			lfs_segwrite(fs->lfs_ivnode->v_mount,
@@ -1065,18 +1144,23 @@ int
 lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 		 int *directp, int *offsetp)
 {
-	daddr_t hiblk, lbn;
+	daddr_t hiblk, lbn, daddr;
 	struct vnode *vp;
 	struct inode *ip;
 	struct buf *bp;
-	int i, error;
+	int i, size, error;
 
 	KASSERT(directp != NULL);
 	KASSERT(offsetp != NULL);
 
 	*directp = 0;
-	if ((error = lfs_cleanerlock(fs)) != 0)
+
+	/* lfs_segwrite() may decide to make a checkpoint. */
+	lfs_writer_enter(fs, "rewritefile");
+	if ((error = lfs_cleanerlock(fs)) != 0) {
+		lfs_writer_leave(fs);
 		return error;
+	}
 	lfs_seglock(fs, 0);
 	for (i = 0; i < len; ++i) {
 		error = VFS_VGET(fs->lfs_ivnode->v_mount, inoa[i],
@@ -1103,7 +1187,39 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 				lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 			}
 
-			error = bread(vp, lbn, lfs_blksize(fs, ip, lbn), 0, &bp);
+			/*
+			 * Rewrite what is on the disk, at the size that it
+			 * has there.  The file can be longer by now, with
+			 * pages that were not written yet.
+			 */
+			error = VOP_BMAP(vp, lbn, NULL, &daddr, NULL);
+			if (error)
+				break;
+			if (daddr <= 0)
+				continue;
+			if (lbn < ULFS_NDADDR)
+				size = ip->i_lfs_fragsize[lbn];
+			else
+				size = lfs_sb_getbsize(fs);
+			if (size == 0)
+				continue;
+
+			/*
+			 * We have the lock of the cleaner, so it cannot make
+			 * room while we are here.  Let it go first.
+			 */
+			if (LFS_STARVED_FOR_SEGS(fs)) {
+				error = EAGAIN;
+				break;
+			}
+			if (!lfs_fits(fs, lfs_btofsb(fs, size) +
+			    LFS_NRESERVE(fs) + fs->lfs_ravail +
+			    fs->lfs_favail)) {
+				error = ENOSPC;
+				break;
+			}
+
+			error = bread(vp, lbn, size, 0, &bp);
 			if (error)
 				break;
 
@@ -1119,10 +1235,16 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 			break;
 	}
 out:
-	lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
+	/*
+	 * This writes blocks of the Ifile each time.  If there was nothing
+	 * to rewrite, do not use up what is kept for the cleaner with them.
+	 */
+	if (*directp > 0)
+		lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 	*offsetp += lfs_btofsb(fs, fs->lfs_sp->bytes_written);
 	lfs_segunlock(fs);
 	lfs_cleanerunlock(fs);
+	lfs_writer_leave(fs);
 
 	return error;
 }

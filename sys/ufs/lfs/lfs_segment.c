@@ -205,7 +205,17 @@ lfs_vflush(struct vnode *vp)
 	KASSERT(mutex_owned(vp->v_interlock) == false);
 	KASSERT(mutex_owned(&lfs_lock) == false);
 	KASSERT(mutex_owned(&bufcache_lock) == false);
-	KASSERT(!(ip->i_state & IN_CLEANING));
+
+	/*
+	 * Let the cleaner finish with this vnode.  It will not come back
+	 * to it before we are done, since it needs the vnode lock for that,
+	 * and does not wait for it.  XXX It marks the Ifile without the lock,
+	 * so an fsync(2) of that can still fail the assertion below.
+	 */
+	mutex_enter(&lfs_lock);
+	while (ip->i_state & IN_CLEANING)
+		cv_wait(&fs->lfs_cleanercv, &lfs_lock);
+	mutex_exit(&lfs_lock);
 
 	lfs_writer_enter(fs, "vfwriter");
 
@@ -629,6 +639,16 @@ lfs_segwrite(struct mount *mp, int flags)
 				lfs_finalize_fs_seguse(fs);
 			}
 			if (do_ckp && um_error) {
+				/*
+				 * Segments are short.  The cleaner cannot
+				 * wait for itself, nor can someone wait for
+				 * it who has its lock.  Go on without the
+				 * data that was left out: the files stay
+				 * dirty, and the dirops are out.
+				 */
+				if (fs->lfs_cleanlwp == curlwp ||
+				    lfs_cleanerlock_held(fs))
+					break;
 				lfs_segunlock_relock(fs);
 				sp = fs->lfs_sp;
 			}
@@ -811,6 +831,34 @@ lfs_segwrite(struct mount *mp, int flags)
 }
 
 /*
+ * Wait, for a second at most, until another thread releases a dirty
+ * buffer that is still to be gathered.  lfs_gather() leaves out busy
+ * buffers, and the owner may need the kernel lock, which we only give up
+ * by sleeping.  Return true if a buffer was released.
+ */
+static bool
+lfs_wait_busy(struct lfs *fs, struct vnode *vp)
+{
+	struct buf *bp;
+	int error;
+
+	ASSERT_SEGLOCK(fs);
+	error = EWOULDBLOCK;
+	mutex_enter(&bufcache_lock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0 &&
+		    (bp->b_cflags & BC_BUSY) != 0) {
+			/* bp may be gone after this; do not touch it */
+			error = bbusy(bp, false, hz, NULL);
+			break;
+		}
+	}
+	mutex_exit(&bufcache_lock);
+
+	return error == EPASSTHROUGH;
+}
+
+/*
  * Write the dirty blocks associated with a vnode.
  */
 int
@@ -820,7 +868,7 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 	int i, frag;
 	SEGSUM *ssp;
 	int error;
-	bool ifile, rolling, checkpointing, cleaning;
+	bool ifile, rolling, checkpointing, cleaning, need_all;
 
 	ASSERT_SEGLOCK(fs);
 	error = 0;
@@ -831,6 +879,15 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		&& curproc->p_pid == fs->lfs_rfpid;
 	checkpointing = (sp->seg_flags & SEGM_CKP);
 	cleaning = (sp->seg_flags & SEGM_CLEAN);
+
+	/*
+	 * A checkpoint and lfs_vflush() need all blocks of the file, also
+	 * those that someone is reading right now.
+	 */
+	need_all = !ifile && vp->v_type != VBLK &&
+	    (checkpointing || IS_FLUSHING(fs, vp));
+	while (need_all && lfs_wait_busy(fs, vp))
+		continue;
 	
 	lfs_acquire_finfo(fs, ip->i_number, ip->i_gen);
 
@@ -873,7 +930,18 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 		/*
 		 * The normal case.  Write everything we've got.
 		 */
-		lfs_gather(fs, sp, vp, lfs_match_data);
+		if (lfs_gather(fs, sp, vp, lfs_match_data) > 0 &&
+		    vp->v_type == VREG) {
+			/*
+			 * These came from lfs_rewrite_file().  The pages can
+			 * hold the same blocks again, and can come after a
+			 * fragment, which has to be last in its FINFO.  Give
+			 * them a partial segment of their own.
+			 */
+			lfs_release_finfo(fs);
+			(void) lfs_writeseg(fs, sp);
+			lfs_acquire_finfo(fs, ip->i_number, ip->i_gen);
+		}
 		rw_enter(vp->v_uobj.vmobjlock, RW_WRITER);
 		error = VOP_PUTPAGES(vp, 0, 0,
 				     PGO_CLEANIT | PGO_ALLPAGES | PGO_LOCKED);
@@ -906,6 +974,8 @@ lfs_writefile(struct lfs *fs, struct segment *sp, struct vnode *vp)
 	    "lfs_writefile: more than one fragment! frag=%d", frag);
 	if (IS_FLUSHING(fs, vp) || ifile ||
 	    (frag == 0 && (lfs_writeindir || checkpointing))) {
+		while (need_all && lfs_wait_busy(fs, vp))
+			continue;
 		lfs_gather(fs, sp, vp, lfs_match_indir);
 		lfs_gather(fs, sp, vp, lfs_match_dindir);
 		lfs_gather(fs, sp, vp, lfs_match_tindir);
@@ -987,6 +1057,29 @@ lfs_update_iaddr(struct lfs *fs, struct inode *ip, daddr_t ndaddr)
 	}
 }
 
+/*
+ * Return true if a file has a dirty buffer that is not in the segment
+ * being built.  lfs_gather() leaves out those that are busy.
+ */
+static bool
+lfs_has_ungathered(struct vnode *vp)
+{
+	struct buf *bp;
+
+	/* These belong to the device; lfs_gather() leaves them alone. */
+	if (vp->v_type == VBLK)
+		return false;
+
+	mutex_enter(vp->v_interlock);
+	LIST_FOREACH(bp, &vp->v_dirtyblkhd, b_vnbufs) {
+		if ((bp->b_flags & B_GATHERED) == 0)
+			break;
+	}
+	mutex_exit(vp->v_interlock);
+
+	return bp != NULL;
+}
+
 int
 lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 {
@@ -1045,7 +1138,9 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 			sp->idp = NULL;
 			lfs_sb_setidaddr(fs, 0x0);
 		}
-		++count;
+		/* Do not count a pass that waited for a block and got it. */
+		if (!lfs_wait_busy(fs, vp))
+			++count;
 		/*
 		 * We might need to gather another block for each
 		 * of the Ifile's segment blocks, if each of the
@@ -1239,7 +1334,8 @@ lfs_writeinode(struct lfs *fs, struct segment *sp, struct inode *ip)
 		/* XXX IN_ALLMOD */
 		LFS_CLR_UINO(ip, IN_ACCESSED | IN_ACCESS | IN_CHANGE |
 			     IN_UPDATE | IN_MODIFY);
-		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din))
+		if (ip->i_lfs_effnblks == lfs_dino_getblocks(fs, ip->i_din) &&
+		    (ip->i_number == LFS_IFILE_INUM || !lfs_has_ungathered(vp)))
 			LFS_CLR_UINO(ip, IN_MODIFIED);
 		else {
 			DLOG((DLOG_VNODE, "lfs_writeinode: ino %d: real "
@@ -1374,12 +1470,38 @@ restart:
 		nbp = LIST_NEXT(bp, b_vnbufs);
 		if (!match(fs, bp))
 			continue;
+		/*
+		 * Another thread may have the segment lock and be about to
+		 * write this one.  It is freed when that is done.
+		 */
+		if (LFS_IS_MALLOC_BUF(bp) && (bp->b_flags & B_GATHERED))
+			continue;
 		error = bbusy(bp, false, hz / 10 + 1, NULL);
 		if (error != 0) {
 			if (error == EPASSTHROUGH)
 				goto restart;
 			mutex_exit(&bufcache_lock);
 			return (error);
+		}
+		if (LFS_IS_MALLOC_BUF(bp)) {
+			/*
+			 * From lfs_markv(), and not written since the file
+			 * has been removed.  It was never in the buffer
+			 * cache, so it must not be released to it.
+			 */
+			mutex_enter(bp->b_objlock);
+			if (bp->b_oflags & BO_DELWRI) {
+				bp->b_oflags &= ~BO_DELWRI;
+				lfs_sb_addavail(fs,
+				    lfs_btofsb(fs, bp->b_bcount));
+				wakeup(&fs->lfs_availsleep);
+			}
+			mutex_exit(bp->b_objlock);
+			LFS_UNLOCK_BUF(bp);
+			mutex_exit(&bufcache_lock);
+			lfs_freebuf(fs, bp);
+			mutex_enter(&bufcache_lock);
+			goto restart;
 		}
 		brelsel(bp, (bp->b_flags & B_GATHERED ?
 			     0 : (BC_INVAL | BC_VFLUSH)));
@@ -1995,8 +2117,25 @@ lfs_newseg(struct lfs *fs)
 		if (sn == curseg) {
 			if (skip_inval)
 				skip_inval = 0;
-			else
+			else {
+				unsigned q;
+
+				for (q = lfs_cleanlogn > 32 ? lfs_cleanlogn - 32 : 0;
+				    q < lfs_cleanlogn; q++)
+					printf("PASS %u clean %d zero %d marked %d must %d gain %ld avail %ld %s\n",
+					    q, lfs_cleanlog[q % 32].nclean, lfs_cleanlog[q % 32].nzero,
+					    lfs_cleanlog[q % 32].nmark, lfs_cleanlog[q % 32].must,
+					    lfs_cleanlog[q % 32].prio, lfs_cleanlog[q % 32].avail,
+					    lfs_cleanlog[q % 32].s);
+				for (sn = 0; sn < lfs_sb_getnseg(fs); sn++) {
+					LFS_SEGENTRY(sup, fs, sn, bp);
+					printf("%s%u/%x", sn % 10 ? " " : "\nSEG ",
+					    sup->su_nbytes, sup->su_flags);
+					LFS_RELEASESEGENTRY(sup, fs, sn, bp);
+				}
+				printf("\n");
 				panic("lfs_nextseg: no clean segments");
+			}
 		}
 		LFS_SEGENTRY(sup, fs, sn, bp);
 		isdirty = sup->su_flags & (SEGUSE_DIRTY | (skip_inval ? SEGUSE_INVAL : 0));

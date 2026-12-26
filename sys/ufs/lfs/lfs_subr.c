@@ -137,7 +137,9 @@ lfs_setup_resblks(struct lfs *fs)
 	}
 
 	/*
-	 * Initialize pools for small types (XXX is BPP small?)
+	 * Initialize pools for small types.  BPP is not small when both
+	 * the summary and the segment are large, so let pool_init() choose
+	 * an allocator that fits it.
 	 */
 	pool_init(&fs->lfs_clpool, sizeof(struct lfs_cluster), 0, 0, 0,
 		"lfsclpl", &pool_allocator_nointr, IPL_NONE);
@@ -147,7 +149,7 @@ lfs_setup_resblks(struct lfs *fs)
 	maxbpp = ((lfs_sb_getsumsize(fs) - SEGSUM_SIZE(fs)) / sizeof(int32_t) + 2);
 	maxbpp = MIN(maxbpp, lfs_segsize(fs) / lfs_sb_getfsize(fs) + 2);
 	pool_init(&fs->lfs_bpppool, maxbpp * sizeof(struct buf *), 0, 0, 0,
-		"lfsbpppl", &pool_allocator_nointr, IPL_NONE);
+		"lfsbpppl", NULL, IPL_NONE);
 }
 
 void
@@ -402,6 +404,8 @@ lfs_unmark_dirop(struct lfs *fs)
 			--lfs_dirvcount;
 			--fs->lfs_dirvcount;
 			vp->v_uflag &= ~VU_DIROP;
+			/* Before vrele(), which may free the inode */
+			ip->i_state &= ~IN_CDIROP;
 			TAILQ_REMOVE(&fs->lfs_dchainhd, ip, i_lfs_dchain);
 			wakeup(&lfs_dirvcount);
 			fs->lfs_unlockvp = vp;
@@ -409,7 +413,6 @@ lfs_unmark_dirop(struct lfs *fs)
 			vrele(vp);
 			mutex_enter(&lfs_lock);
 			fs->lfs_unlockvp = NULL;
-			ip->i_state &= ~IN_CDIROP;
 		}
 	}
 	TAILQ_REMOVE(&fs->lfs_dchainhd, marker, i_lfs_dchain);
@@ -545,7 +548,11 @@ lfs_segunlock(struct lfs *fs)
 		if (!ckp) {
 			LFS_ENTER_LOG("segunlock_std", __FILE__, __LINE__, 0, 0, curproc->p_pid);
 
+			mutex_enter(&lfs_lock);
 			--fs->lfs_seglock;
+			/* lfs_strategy() waits for this */
+			wakeup(&fs->lfs_seglock);
+			mutex_exit(&lfs_lock);
 		}
 		/*
 		 * We let checkpoints happen asynchronously.  That means
@@ -576,8 +583,14 @@ lfs_segunlock(struct lfs *fs)
 			if (sync)
 				lfs_writesuper(fs, lfs_sb_getsboff(fs, fs->lfs_activesb));
 			lfs_writesuper(fs, lfs_sb_getsboff(fs, 1 - fs->lfs_activesb));
+			/*
+			 * This changes the Ifile, so do not do it after the
+			 * last checkpoint.  If we clean for a checkpoint
+			 * that waits, that one comes after this.
+			 */
 			if (!(fs->lfs_ivnode->v_mount->mnt_iflag &
-			      (IMNT_UNMOUNT | IMNT_WANTRDONLY))) {
+			      (IMNT_UNMOUNT | IMNT_WANTRDONLY)) ||
+			    fs->lfs_cleanlwp == curlwp) {
 				lfs_auto_segclean(fs);
 				/* If sync, we can clean the remainder too */
 				if (sync)
@@ -587,7 +600,11 @@ lfs_segunlock(struct lfs *fs)
 
 			LFS_ENTER_LOG("segunlock_ckp", __FILE__, __LINE__, 0, 0, curproc->p_pid);
 
+			mutex_enter(&lfs_lock);
 			--fs->lfs_seglock;
+			/* lfs_strategy() waits for this */
+			wakeup(&fs->lfs_seglock);
+			mutex_exit(&lfs_lock);
 		}
 		if (do_unmark_dirop)
 			lfs_unmark_dirop(fs);
@@ -605,7 +622,7 @@ lfs_segunlock(struct lfs *fs)
 int
 lfs_cleanerlock(struct lfs *fs)
 {
-	int error;
+	int error = 0;
 	
 	mutex_enter(&lfs_lock);
 	while (fs->lfs_cleanlock) {
@@ -818,12 +835,22 @@ lfs_segunlock_relock(struct lfs *fs)
 	while(fs->lfs_seglock)
 		lfs_segunlock(fs);
 
-	/* Wait for the cleaner */
+	/*
+	 * Wait for the cleaner.  If the file system is being suspended, as it
+	 * is for unmount, lfs_cleanerd() cannot get at it, and whoever
+	 * suspends it can be waiting for us, or be us.  Do the work of the
+	 * cleaner then.
+	 */
 	lfs_wakeup_cleaner(fs);
 	mutex_enter(&lfs_lock);
-	while (LFS_STARVED_FOR_SEGS(fs))
-		mtsleep(&fs->lfs_availsleep, PRIBIO, "relock", 0,
-			&lfs_lock);
+	while (LFS_STARVED_FOR_SEGS(fs)) {
+		if (mtsleep(&fs->lfs_availsleep, PRIBIO, "relock", hz,
+		    &lfs_lock) == EWOULDBLOCK) {
+			mutex_exit(&lfs_lock);
+			(void)lfs_clean(fs);
+			mutex_enter(&lfs_lock);
+		}
+	}
 	mutex_exit(&lfs_lock);
 
 	/* Put the segment lock back the way it was. */

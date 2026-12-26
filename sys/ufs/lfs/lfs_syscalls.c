@@ -260,7 +260,10 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 	 * This prevents a reclaimed vnode from being written
 	 * in the same partial segment with cleaning blocks.
 	 */
-	lfs_cleanerlock(fs);
+	if ((error = lfs_cleanerlock(fs)) != 0) {
+		vfs_unbusy(mntp);
+		return (error);
+	}
 	lastino = LFS_UNUSED_INUM;
 	for (cnt = blkcnt, blkp = blkiov; cnt--; ++blkp) {
 		/* Bounds-check incoming data, avoid panic for failed VGET */
@@ -273,8 +276,11 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 			/* Load the vnode and add a cleaning reference */
 			error = lfs_fastvget(mntp, blkp->bi_inode, blkp,
 					     LK_EXCLUSIVE | LK_NOWAIT, &vp);
-			lfs_setclean(fs, vp);
-			vput(vp);
+			/* If it is gone or locked, that is dealt with below */
+			if (error == 0) {
+				lfs_setclean(fs, vp);
+				vput(vp);
+			}
 			vp = NULL;
 			
 			lastino = blkp->bi_inode;
@@ -437,6 +443,10 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 			/* Data Block */
 			bp = lfs_fakebuf(fs, vp, blkp->bi_lbn,
 					 blkp->bi_size, blkp->bi_bp);
+			if (bp == NULL) {
+				error = EFAULT;
+				goto err2;
+			}
 			/* Pretend we used bread() to get it */
 			bp->b_blkno = LFS_FSBTODB(fs, blkp->bi_daddr);
 		} else {
@@ -460,8 +470,10 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 				 * us, because we have the segment lock.
 				 */
 				error = copyin(blkp->bi_bp, bp->b_data, blkp->bi_size);
-				if (error)
+				if (error) {
+					brelse(bp, BC_INVAL);
 					goto err2;
+				}
 			}
 		}
 		if ((error = lfs_bwrite_ext(bp, BW_CLEAN)) != 0)
@@ -502,6 +514,7 @@ lfs_markv(struct lwp *l, fsid_t *fsidp, BLOCK_INFO *blkiov,
 	lfs_segwrite(mntp, SEGM_CLEAN | SEGM_CKP | SEGM_SYNC);
 
 	lfs_segunlock(fs);
+	lfs_cleanerunlock(fs);
 
 	vfs_unbusy(mntp);
 	if (error)
@@ -534,6 +547,7 @@ err3:
 	lfs_segunlock(fs);
 
 err4:
+	lfs_cleanerunlock(fs);
 	vfs_unbusy(mntp);
 	KASSERTMSG((numrefed == 0), "lfs_markv: numrefed=%d", numrefed);
 

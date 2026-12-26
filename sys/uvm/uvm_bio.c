@@ -284,7 +284,16 @@ ubc_fault_page(const struct uvm_faultinfo *ufi, const struct ubc_map *umap,
 	    pg->offset < umap->writeoff ||
 	    pg->offset + PAGE_SIZE > umap->writeoff + umap->writelen);
 
-	rdonly = uvm_pagereadonly_p(pg);
+	/*
+	 * ... and so a write must be able to go ahead on such a page, or it
+	 * would fault here forever.  for a read, keep the page read-only if
+	 * it is clean, so that a later write through the same window comes
+	 * here and has the page marked dirty.
+	 */
+
+	KASSERT((access_type & VM_PROT_WRITE) == 0 ||
+	    uvm_pagegetdirty(pg) != UVM_PAGE_STATUS_CLEAN);
+	rdonly = (access_type & VM_PROT_WRITE) == 0 && uvm_pagereadonly_p(pg);
 	mask = rdonly ? ~VM_PROT_WRITE : VM_PROT_ALL;
 
 	error = pmap_enter(ufi->orig_map->pmap, va, VM_PAGE_TO_PHYS(pg),

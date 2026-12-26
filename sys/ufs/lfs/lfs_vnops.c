@@ -722,14 +722,14 @@ lfs_symlink(void *v)
 		    NULL);
 	}
 
+	/* lfs_makeinode() marked it. */
+	UNMARK_VNODE(*vpp);
 	VOP_UNLOCK(*vpp);
 	if (error)
 		vrele(*vpp);
 
 out:
 	UNMARK_VNODE(dvp);
-	/* XXX: is it even possible for the symlink to get MARK'd? */
-	UNMARK_VNODE(*vpp);
 	if (error) {
 		*vpp = NULL;
 	}
@@ -782,7 +782,8 @@ lfs_mknod(void *v)
 
 	/* Either way we're done with the dirop at this point */
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
+	if (error == 0)
+		UNMARK_VNODE(*vpp);
 	lfs_unset_dirop(fs, dvp, "mknod");
 
 	if (error) {
@@ -866,8 +867,10 @@ lfs_create(void *v)
 out:
 
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
-	if (error) {
+	if (error == 0) {
+		UNMARK_VNODE(*vpp);
+	} else {
+		/* There was no vnode, or it is unmarked and released. */
 		*vpp = NULL;
 	}
 	lfs_unset_dirop(fs, dvp, "create");
@@ -1031,8 +1034,10 @@ lfs_mkdir(void *v)
 
 out:
 	UNMARK_VNODE(dvp);
-	UNMARK_VNODE(*vpp);
-	if (error) {
+	if (error == 0) {
+		UNMARK_VNODE(*vpp);
+	} else {
+		/* There was no vnode, or it is unmarked and released. */
 		*vpp = NULL;
 	}
 	lfs_unset_dirop(fs, dvp, "mkdir");
@@ -1531,7 +1536,16 @@ lfs_strategy(void *v)
 				      (unsigned long long) ip->i_number,
 				      bp->b_lblkno));
 				mutex_enter(&lfs_lock);
-				if (LFS_SEGLOCK_HELD(fs) && fs->lfs_iocount) {
+				if (LFS_SEGLOCK_HELD(fs) &&
+				    fs->lfs_iocount == 0) {
+					/*
+					 * All we wrote is on disk, as in
+					 * lfs_auto_segclean().  Waiting for
+					 * the seglock here would never end.
+					 */
+					mutex_exit(&lfs_lock);
+					break;
+				} else if (LFS_SEGLOCK_HELD(fs)) {
 					/*
 					 * Cleaner can't wait for itself.
 					 * Instead, wait for the blocks
@@ -2230,9 +2244,12 @@ lfs_fcntl(void *v)
 			return error;
 		}
 
-		for (i = 0; i < snap.len; i++)
-			if (sna[i] < 0 || sna[i] >= lfs_sb_getnseg(fs))
+		for (i = 0; i < snap.len; i++) {
+			if (sna[i] < 0 || sna[i] >= lfs_sb_getnseg(fs)) {
+				lfs_free(fs, sna, LFS_NB_BLKIOV);
 				return EINVAL;
+			}
+		}
 
 		direct = offset = 0;
 		error = lfs_rewrite_segments(fs, sna, snap.len, &direct,
@@ -2263,8 +2280,10 @@ lfs_fcntl(void *v)
 		}
 
 		for (i = 0; i < inotbl.len; i++) {
-			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino)
-			return EINVAL;
+			if (inoa[i] <= LFS_IFILE_INUM || inoa[i] >= maxino) {
+				lfs_free(fs, inoa, LFS_NB_BLKIOV);
+				return EINVAL;
+			}
 		}
 
 		direct = offset = 0;

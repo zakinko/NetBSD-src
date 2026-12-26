@@ -1882,10 +1882,26 @@ int
 ffs_flush_undo(struct mount *mp, int error)
 {
 	struct ufsmount *ump = VFSTOUFS(mp);
+	struct fs *fs = ump->um_fs;
 
 #ifndef FFS_NO_SNAPSHOT
 	ffs_snapshot_resume(mp);
 #endif
+	/* It was marked clean already when stopping the log failed. */
+	if (fs->fs_ronly == 0 && (fs->fs_clean & FS_ISCLEAN) != 0) {
+		mutex_enter(&ump->um_lock);
+		fs->fs_clean = FS_WASCLEAN;
+		fs->fs_fmod = 1;
+		mutex_exit(&ump->um_lock);
+		if (UFS_WAPBL_BEGIN(mp) == 0) {
+			(void) ffs_sbupdate(ump, MNT_WAIT);
+			UFS_WAPBL_END(mp);
+		}
+#ifdef WAPBL
+		if (mp->mnt_wapbl)
+			(void) wapbl_flush(mp->mnt_wapbl, 1);
+#endif
+	}
 #ifdef QUOTA
 	quota1_resume(mp);
 #endif
@@ -1898,8 +1914,7 @@ ffs_flush_undo(struct mount *mp, int error)
 		mp->mnt_flag &= ~MNT_EXTATTR;
 #endif
 	if ((ump->um_flags & UFS_DISCARDOFF) != 0)
-		ump->um_discarddata = ffs_discard_init(ump->um_devvp,
-		    ump->um_fs);
+		ump->um_discarddata = ffs_discard_init(ump->um_devvp, fs);
 	ump->um_flags &= ~(UFS_EXTATTROFF | UFS_DISCARDOFF);
 	return error;
 }

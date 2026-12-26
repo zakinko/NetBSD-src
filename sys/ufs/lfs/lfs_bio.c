@@ -585,7 +585,7 @@ lfs_flush(struct lfs *fs, int flags, int only_onefs)
 	mutex_enter(&lfs_lock);
 	KASSERT(lfs_writing);
 	lfs_writing = 0;
-	wakeup(&lfs_writing);
+	cv_broadcast(&lfs_writing_cv);
 }
 
 #define INOCOUNT(fs) howmany(lfs_sb_getuinodes(fs), LFS_INOPB(fs))

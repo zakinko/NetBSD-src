@@ -554,15 +554,15 @@ ufs_extattr_iterate_directory(struct ufsmount *ump, struct vnode *dvp,
 		}
 
 		/*
-		 * XXXRW: While in UFS, we always get UFS_DIRBLKSIZ returns from
-		 * the directory code on success, on other file systems this
-		 * may not be the case.  For portability, we should check the
-		 * read length on return from ufs_readdir().
+		 * ufs_readdir() can return less than UFS_DIRBLKSIZ.  The
+		 * rest of the buffer is not a directory entry.
 		 */
-		edp = (struct dirent *)&dirbuf[UFS_DIRBLKSIZ];
+		edp = (struct dirent *)&dirbuf[UFS_DIRBLKSIZ - auio.uio_resid];
 		for (dp = (struct dirent *)dirbuf; dp < edp; ) {
 			if (dp->d_reclen == 0)
 				break;
+			if (dp->d_fileno == 0)
+				goto next;
 			/* Skip "." and ".." */
 			if (dp->d_name[0] == '.' &&
 			    (dp->d_name[1] == '\0' ||

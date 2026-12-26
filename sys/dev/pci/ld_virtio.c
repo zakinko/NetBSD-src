@@ -729,7 +729,7 @@ ld_virtio_vq_done1(struct ld_virtio_softc *sc, struct virtio_softc *vsc,
 	}
 
 	if (vr->vr_datap != NULL) {
-		kmem_free(vr->vr_datap, vr->vr_datas);
+		kmem_intr_free(vr->vr_datap, vr->vr_datas);
 		vr->vr_datap = NULL;
 		vr->vr_datas = 0;
 	}
@@ -1083,7 +1083,7 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
 
-	dwz = kmem_alloc(sizeof(*dwz), KM_SLEEP);
+	dwz = kmem_intr_alloc(sizeof(*dwz), KM_SLEEP);
 
 	r = bus_dmamap_load(virtio_dmat(vsc), vr->vr_payload,
 	    dwz, sizeof(*dwz), NULL, BUS_DMA_WRITE | BUS_DMA_NOWAIT);
@@ -1091,7 +1091,7 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 		device_printf(sc->sc_dev,
 		    "discard payload dmamap failed, error code %d\n", r);
 		virtio_enqueue_abort(vsc, vq, slot);
-		kmem_free(dwz, sizeof(*dwz));
+		kmem_intr_free(dwz, sizeof(*dwz));
 		return r;
 	}
 
@@ -1100,7 +1100,7 @@ ld_virtio_discard(struct ld_softc *ld, struct buf *bp)
 	    VIRTIO_BLK_CTRL_SEGMENTS);
 	if (r != 0) {
 		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-		kmem_free(dwz, sizeof(*dwz));
+		kmem_intr_free(dwz, sizeof(*dwz));
 		return r;
 	}
 

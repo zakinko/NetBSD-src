@@ -655,8 +655,7 @@ lfs_segwrite(struct mount *mp, int flags)
 				 * data that was left out: the files stay
 				 * dirty, and the dirops are out.
 				 */
-				if (curlwp == lfs_cleaner_daemon ||
-				    lfs_cleanerlock_held(fs))
+				if (curlwp == lfs_cleaner_daemon)
 					break;
 				lfs_segunlock_relock(fs);
 				sp = fs->lfs_sp;

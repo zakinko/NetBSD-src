@@ -2117,8 +2117,24 @@ lfs_newseg(struct lfs *fs)
 		if (sn == curseg) {
 			if (skip_inval)
 				skip_inval = 0;
-			else
+			else {
+				unsigned q;
+
+				for (q = lfs_cleanlogn > 32 ? lfs_cleanlogn - 32 : 0;
+				    q < lfs_cleanlogn; q++)
+					printf("PASS %u clean %d zero %d marked %d must %d gain %ld avail %ld\n",
+					    q, lfs_cleanlog[q % 32].nclean, lfs_cleanlog[q % 32].nzero,
+					    lfs_cleanlog[q % 32].nmark, lfs_cleanlog[q % 32].must,
+					    lfs_cleanlog[q % 32].prio, lfs_cleanlog[q % 32].avail);
+				for (sn = 0; sn < lfs_sb_getnseg(fs); sn++) {
+					LFS_SEGENTRY(sup, fs, sn, bp);
+					printf("%s%u/%x", sn % 10 ? " " : "\nSEG ",
+					    sup->su_nbytes, sup->su_flags);
+					LFS_RELEASESEGENTRY(sup, fs, sn, bp);
+				}
+				printf("\n");
 				panic("lfs_nextseg: no clean segments");
+			}
 		}
 		LFS_SEGENTRY(sup, fs, sn, bp);
 		isdirty = sup->su_flags & (SEGUSE_DIRTY | (skip_inval ? SEGUSE_INVAL : 0));

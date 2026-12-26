@@ -935,6 +935,9 @@ lfs_clean(struct lfs *fs)
 	return again;
 }
 
+struct lfs_cleanlog lfs_cleanlog[32];
+unsigned lfs_cleanlogn;
+
 /*
  * Look at the file system to see whether it needs cleaning, and if it does,
  * clean a segment.
@@ -1027,6 +1030,14 @@ clean(struct lfs *fs)
 	       nclean, (int)lfs_sb_getnseg(fs), nzero, nempty, nready,
 	       maxsn, maxprio, (unsigned long)thresh,
 	       (unsigned long)segflags));
+
+	lfs_cleanlog[lfs_cleanlogn % 32].nclean = nclean;
+	lfs_cleanlog[lfs_cleanlogn % 32].nzero = nzero;
+	lfs_cleanlog[lfs_cleanlogn % 32].nmark = nempty + nready;
+	lfs_cleanlog[lfs_cleanlogn % 32].prio = maxprio;
+	lfs_cleanlog[lfs_cleanlogn % 32].must = !!(fs->lfs_flags & LFS_MUSTCLEAN);
+	lfs_cleanlog[lfs_cleanlogn % 32].avail = lfs_sb_getavail(fs);
+	lfs_cleanlogn++;
 
 	/*
 	 * If we are trying to clean the segment we cleaned last,

@@ -720,6 +720,9 @@ ufs_extattr_stop(struct mount *mp, struct lwp *l)
 	struct ufs_extattr_list_entry *uele;
 	struct ufsmount *ump = VFSTOUFS(mp);
 
+	/* There is no lock before the first start. */
+	if (!(ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_INITIALIZED))
+		return;
 	ufs_extattr_uepm_lock(ump);
 
 	/*

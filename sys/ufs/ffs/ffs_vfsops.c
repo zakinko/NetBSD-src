@@ -689,7 +689,10 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 			 */
 			fs->fs_ronly = 1;
 			fs->fs_fmod = 0;
-			ump->um_flags &= ~UFS_QUOTA2OFF;
+			ump->um_flags &= ~(UFS_QUOTA2OFF | UFS_EXTATTROFF |
+			    UFS_DISCARDOFF);
+			if (ump->um_fstype == UFS1)
+				mp->mnt_flag &= ~MNT_EXTATTR;
 		}
 
 		error = ffs_acls(mp, fs->fs_flags);
@@ -1818,11 +1821,6 @@ ffs_unmount(struct mount *mp, int mntflags)
 	/* The file system is suspended. */
 	KASSERT(fstrans_is_owner(mp));
 
-	if (ump->um_discarddata) {
-		ffs_discard_finish(ump->um_discarddata, mntflags);
-		ump->um_discarddata = NULL;
-	}
-
 	flags = 0;
 	if (mntflags & MNT_FORCE)
 		flags |= FORCECLOSE;
@@ -1880,11 +1878,13 @@ ffs_unmount(struct mount *mp, int mntflags)
 }
 
 /*
- * The file system stays mounted read/write after ffs_flushfiles().
+ * The file system stays mounted after ffs_flushfiles().  Start again what it
+ * has stopped.
  */
 static int
 ffs_flush_undo(struct mount *mp, int error)
 {
+	struct ufsmount *ump = VFSTOUFS(mp);
 
 #ifndef FFS_NO_SNAPSHOT
 	ffs_snapshot_resume(mp);
@@ -1892,6 +1892,15 @@ ffs_flush_undo(struct mount *mp, int error)
 #ifdef QUOTA2
 	ffs_quota2_resume(mp);
 #endif
+#ifdef UFS_EXTATTR
+	if ((ump->um_flags & UFS_EXTATTROFF) != 0 &&
+	    ufs_extattr_autostart(mp, curlwp) != 0)
+		mp->mnt_flag &= ~MNT_EXTATTR;
+#endif
+	if ((ump->um_flags & UFS_DISCARDOFF) != 0)
+		ump->um_discarddata = ffs_discard_init(ump->um_devvp,
+		    ump->um_fs);
+	ump->um_flags &= ~(UFS_EXTATTROFF | UFS_DISCARDOFF);
 	return error;
 }
 
@@ -1908,18 +1917,24 @@ ffs_flushfiles(struct mount *mp, int flags, struct lwp *l)
 	if (!doforce)
 		flags &= ~FORCECLOSE;
 	ump = VFSTOUFS(mp);
+	if (ump->um_discarddata != NULL) {
+		ffs_discard_finish(ump->um_discarddata, flags);
+		ump->um_discarddata = NULL;
+		ump->um_flags |= UFS_DISCARDOFF;
+	}
+#ifdef UFS_EXTATTR
+	if (ump->um_fstype == UFS1) {
+		if (ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_STARTED) {
+			ufs_extattr_stop(mp, l);
+			ump->um_flags |= UFS_EXTATTROFF;
+		}
+		if (ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_INITIALIZED)
+			ufs_extattr_uepm_destroy(&ump->um_extattr);
+	}
+#endif
 #ifdef QUOTA
 	if ((error = quota1_umount(mp, flags)) != 0)
 		return (error);
-#endif
-#ifdef UFS_EXTATTR
-	if (ump->um_fstype == UFS1) {
-		if (ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_STARTED)
-			ufs_extattr_stop(mp, l);
-		if (ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_INITIALIZED)
-			ufs_extattr_uepm_destroy(&ump->um_extattr);
-		mp->mnt_flag &= ~MNT_EXTATTR;
-	}
 #endif
 	if ((error = vflush(mp, 0, SKIPSYSTEM | flags)) != 0)
 		return (error);

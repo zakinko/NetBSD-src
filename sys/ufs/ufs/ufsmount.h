@@ -165,6 +165,8 @@ struct ufs_ops {
 #define UFS_QUOTA2	0x08	/* filesystem has QUOTA2 */
 #define UFS_EA		0x10	/* UFS2 with extattrs */
 #define UFS_QUOTA2OFF	0x20	/* quota files closed by quota2_umount() */
+#define UFS_EXTATTROFF	0x40	/* extattrs stopped by ffs_flushfiles() */
+#define UFS_DISCARDOFF	0x80	/* discard stopped by ffs_flushfiles() */
 
 /*
  * Filesystem types

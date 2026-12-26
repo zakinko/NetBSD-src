@@ -987,7 +987,8 @@ dounmount(struct mount *mp, int flags, struct lwp *l)
 		mutex_exit(mp->mnt_updating);
 		if (!was_suspended)
 			vfs_resume(mp);
-		if (used_extattr) {
+		/* The file system may have left them on. */
+		if (used_extattr && (mp->mnt_flag & MNT_EXTATTR) == 0) {
 			if (start_extattr(mp) != 0)
 				mp->mnt_flag &= ~MNT_EXTATTR;
 			else

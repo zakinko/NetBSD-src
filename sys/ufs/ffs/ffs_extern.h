@@ -121,6 +121,9 @@ VFS_PROTOS(ffs);
 int     ffs_reload(struct mount *, kauth_cred_t, struct lwp *);
 int     ffs_mountfs(struct vnode *, struct mount *, struct lwp *);
 int	ffs_flushfiles(struct mount *, int, struct lwp *);
+int	ffs_flush_undo(struct mount *, int);
+void	ffs_flush_rdonly(struct mount *);
+int	ffs_flush_rdwr(struct mount *);
 int	ffs_sbupdate(struct ufsmount *, int);
 int	ffs_cgupdate(struct ufsmount *, int);
 

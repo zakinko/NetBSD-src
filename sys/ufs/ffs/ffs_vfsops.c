@@ -117,7 +117,6 @@ MODULE(MODULE_CLASS_VFS, ffs, "ufs");
 static int ffs_vfs_fsync(vnode_t *, int);
 static int ffs_superblock_validate(struct fs *);
 static int ffs_is_appleufs(struct vnode *, struct fs *);
-static int ffs_flush_undo(struct mount *, int);
 
 static int ffs_init_vnode(struct ufsmount *, struct vnode *, ino_t);
 static void ffs_deinit_vnode(struct ufsmount *, struct vnode *);
@@ -687,15 +686,7 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 			/*
 			 * Finish change from r/w to r/o
 			 */
-			fs->fs_ronly = 1;
-			fs->fs_fmod = 0;
-			ump->um_flags &= ~(UFS_QUOTA2OFF | UFS_EXTATTROFF |
-			    UFS_DISCARDOFF);
-			if (ump->um_fstype == UFS1)
-				mp->mnt_flag &= ~MNT_EXTATTR;
-#ifdef QUOTA
-			quota1_umount_done(mp);
-#endif
+			ffs_flush_rdonly(mp);
 		}
 
 		error = ffs_acls(mp, fs->fs_flags);
@@ -1887,7 +1878,7 @@ ffs_unmount(struct mount *mp, int mntflags)
  * The file system stays mounted after ffs_flushfiles().  Start again what it
  * has stopped.
  */
-static int
+int
 ffs_flush_undo(struct mount *mp, int error)
 {
 	struct ufsmount *ump = VFSTOUFS(mp);
@@ -1911,6 +1902,42 @@ ffs_flush_undo(struct mount *mp, int error)
 		    ump->um_fs);
 	ump->um_flags &= ~(UFS_EXTATTROFF | UFS_DISCARDOFF);
 	return error;
+}
+
+/*
+ * The file system is read-only after ffs_flushfiles().
+ */
+void
+ffs_flush_rdonly(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct fs *fs = ump->um_fs;
+
+	fs->fs_ronly = 1;
+	fs->fs_fmod = 0;
+	ump->um_flags &= ~(UFS_QUOTA2OFF | UFS_EXTATTROFF | UFS_DISCARDOFF);
+	if (ump->um_fstype == UFS1)
+		mp->mnt_flag &= ~MNT_EXTATTR;
+#ifdef QUOTA
+	quota1_umount_done(mp);
+#endif
+}
+
+/*
+ * The other way, for a file system without a log and snapshots.
+ */
+int
+ffs_flush_rdwr(struct mount *mp)
+{
+	struct fs *fs = VFSTOUFS(mp)->um_fs;
+
+	fs->fs_ronly = 0;
+	fs->fs_fmod = 1;
+#ifdef QUOTA2
+	return ffs_quota2_mount(mp);
+#else
+	return 0;
+#endif
 }
 
 /*

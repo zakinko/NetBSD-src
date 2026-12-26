@@ -291,20 +291,21 @@ mfs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 	 * read/write; if there is no device name, that's all we do.
 	 */
 	if (mp->mnt_flag & MNT_UPDATE) {
+		if (args->fspec == NULL)
+			return EINVAL;
 		ump = VFSTOUFS(mp);
 		fs = ump->um_fs;
-		if (fs->fs_ronly == 0 && (mp->mnt_flag & MNT_RDONLY)) {
+		if (fs->fs_ronly == 0 && (mp->mnt_iflag & IMNT_WANTRDONLY)) {
 			flags = WRITECLOSE;
 			if (mp->mnt_flag & MNT_FORCE)
 				flags |= FORCECLOSE;
 			error = ffs_flushfiles(mp, flags, l);
 			if (error)
-				return (error);
+				return ffs_flush_undo(mp, error);
+			ffs_flush_rdonly(mp);
 		}
 		if (fs->fs_ronly && (mp->mnt_iflag & IMNT_WANTRDWR))
-			fs->fs_ronly = 0;
-		if (args->fspec == NULL)
-			return EINVAL;
+			return ffs_flush_rdwr(mp);
 		return (0);
 	}
 	mutex_enter(&mfs_lock);

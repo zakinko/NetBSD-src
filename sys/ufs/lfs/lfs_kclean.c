@@ -1087,8 +1087,13 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 	KASSERT(offsetp != NULL);
 
 	*directp = 0;
-	if ((error = lfs_cleanerlock(fs)) != 0)
+
+	/* lfs_segwrite() may decide to make a checkpoint. */
+	lfs_writer_enter(fs, "rewritefile");
+	if ((error = lfs_cleanerlock(fs)) != 0) {
+		lfs_writer_leave(fs);
 		return error;
+	}
 	lfs_seglock(fs, 0);
 	for (i = 0; i < len; ++i) {
 		error = VFS_VGET(fs->lfs_ivnode->v_mount, inoa[i],
@@ -1131,6 +1136,22 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 				size = lfs_sb_getbsize(fs);
 			if (size == 0)
 				continue;
+
+			/*
+			 * We have the lock of the cleaner, so it cannot make
+			 * room while we are here.  Let it go first.
+			 */
+			if (LFS_STARVED_FOR_SEGS(fs)) {
+				error = EAGAIN;
+				break;
+			}
+			if (!lfs_fits(fs, lfs_btofsb(fs, size) +
+			    LFS_NRESERVE(fs) + fs->lfs_ravail +
+			    fs->lfs_favail)) {
+				error = ENOSPC;
+				break;
+			}
+
 			error = bread(vp, lbn, size, 0, &bp);
 			if (error)
 				break;
@@ -1147,10 +1168,16 @@ lfs_rewrite_file(struct lfs *fs, ino_t *inoa, int len, bool scramble,
 			break;
 	}
 out:
-	lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
+	/*
+	 * This writes blocks of the Ifile each time.  If there was nothing
+	 * to rewrite, do not use up what is kept for the cleaner with them.
+	 */
+	if (*directp > 0)
+		lfs_segwrite(fs->lfs_ivnode->v_mount, 0);
 	*offsetp += lfs_btofsb(fs, fs->lfs_sp->bytes_written);
 	lfs_segunlock(fs);
 	lfs_cleanerunlock(fs);
+	lfs_writer_leave(fs);
 
 	return error;
 }

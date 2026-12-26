@@ -1048,15 +1048,19 @@ clean(struct lfs *fs)
 	}
 
 	/*
-	 * If only error segments are worth cleaning, clear error.
-	 * We will wait to try again, also the one that we tried last.
-	 * Mostly a file was locked then, and these can be nearly empty.
+	 * Mostly a file was locked when a segment got its error mark, and
+	 * it can be nearly empty.  Clear the marks if only such segments are
+	 * worth cleaning, or if the best of them gives more than what is
+	 * left.  In the second case take two others first for each mark:
+	 * some segments may never come clean, and must not use up our time.
 	 */
-	if (maxprio <= thresh && maxeprio > thresh) {
+	if (maxeprio > thresh && (maxprio <= thresh ||
+	    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror))) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);
 		fs->lfs_lastcleaned = (uint32_t)-1;
+		fs->lfs_ntried = 0;
 	}
 	
 	/* Rewrite the highest-priority segment */
@@ -1070,6 +1074,7 @@ clean(struct lfs *fs)
 
 		/* Don't clean this again immediately */
 		fs->lfs_lastcleaned = maxsn;
+		++fs->lfs_ntried;
 	}
 
 	/*

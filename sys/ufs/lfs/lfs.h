@@ -1153,6 +1153,7 @@ struct lfs {
 
 	/* Last cleaned segment */
 	uint32_t lfs_lastcleaned;
+	int lfs_ntried;		/* segments tried since errors cleared */
 	struct lwp *lfs_cleanlwp;	/* LWP in lfs_clean() */
 #endif
 };

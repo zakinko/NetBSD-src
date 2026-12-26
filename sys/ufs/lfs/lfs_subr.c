@@ -829,12 +829,22 @@ lfs_segunlock_relock(struct lfs *fs)
 	while(fs->lfs_seglock)
 		lfs_segunlock(fs);
 
-	/* Wait for the cleaner */
+	/*
+	 * Wait for the cleaner.  If the file system is being suspended, as it
+	 * is for unmount, lfs_cleanerd() cannot get at it, and whoever
+	 * suspends it can be waiting for us, or be us.  Do the work of the
+	 * cleaner then.
+	 */
 	lfs_wakeup_cleaner(fs);
 	mutex_enter(&lfs_lock);
-	while (LFS_STARVED_FOR_SEGS(fs))
-		mtsleep(&fs->lfs_availsleep, PRIBIO, "relock", 0,
-			&lfs_lock);
+	while (LFS_STARVED_FOR_SEGS(fs)) {
+		if (mtsleep(&fs->lfs_availsleep, PRIBIO, "relock", hz,
+		    &lfs_lock) == EWOULDBLOCK) {
+			mutex_exit(&lfs_lock);
+			(void)lfs_clean(fs);
+			mutex_enter(&lfs_lock);
+		}
+	}
 	mutex_exit(&lfs_lock);
 
 	/* Put the segment lock back the way it was. */

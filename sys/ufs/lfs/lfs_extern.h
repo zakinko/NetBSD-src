@@ -196,6 +196,7 @@ void lfs_finalize_fs_seguse(struct lfs *);
 extern struct lwp *lfs_cleaner_daemon;
 int lfs_cleanctl(struct lfs *, struct lfs_autoclean_params *);
 void lfs_cleanerd(void *);
+int lfs_clean(struct lfs *);
 int lfs_rewrite_file(struct lfs *, ino_t *, int, bool, int *, int *);
 
 /* lfs_rename.c */

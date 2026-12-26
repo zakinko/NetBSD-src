@@ -901,10 +901,15 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			goto err;
 		}
 	} else {
-		/* Don't clog the buffer queue */
+		/*
+		 * Don't clog the buffer queue.  The cleaner must not wait for
+		 * a flush: whoever flushes can wait for the cleaner, or for
+		 * one of the locks that it has.
+		 */
 		mutex_enter(&lfs_lock);
-		if (locked_queue_count > LFS_MAX_BUFS ||
-		    locked_queue_bytes > LFS_MAX_BYTES) {
+		if (fs->lfs_cleanlock != curlwp && !LFS_SEGLOCK_HELD(fs) &&
+		    (locked_queue_count > LFS_MAX_BUFS ||
+		     locked_queue_bytes > LFS_MAX_BYTES)) {
 			lfs_flush(fs, SEGM_CKP, 0);
 		}
 		mutex_exit(&lfs_lock);

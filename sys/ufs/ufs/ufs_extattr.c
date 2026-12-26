@@ -904,8 +904,6 @@ ufs_extattrctl(struct mount *mp, int cmd, struct vnode *filename_vp,
 	switch(cmd) {
 	case UFS_EXTATTR_CMD_START:
 	case UFS_EXTATTR_CMD_STOP:
-	case UFS_EXTATTR_CMD_ENABLE:
-	case UFS_EXTATTR_CMD_DISABLE:
 		if (filename_vp != NULL) {
 			VOP_UNLOCK(filename_vp);
 			return SET_ERROR(EINVAL);
@@ -913,8 +911,34 @@ ufs_extattrctl(struct mount *mp, int cmd, struct vnode *filename_vp,
 		if (attrname != NULL)
 			return SET_ERROR(EINVAL);
 		break;
+	case UFS_EXTATTR_CMD_ENABLE:
+		if (filename_vp == NULL)
+			return SET_ERROR(EINVAL);
+		if (attrname == NULL) {
+			VOP_UNLOCK(filename_vp);
+			return SET_ERROR(EINVAL);
+		}
+		break;
+	case UFS_EXTATTR_CMD_DISABLE:
+		if (filename_vp != NULL) {
+			VOP_UNLOCK(filename_vp);
+			return SET_ERROR(EINVAL);
+		}
+		if (attrname == NULL)
+			return SET_ERROR(EINVAL);
+		break;
 	default:
+		if (filename_vp != NULL)
+			VOP_UNLOCK(filename_vp);
 		return SET_ERROR(EINVAL);
+	}
+
+	/* There is no lock before the first start. */
+	if ((cmd == UFS_EXTATTR_CMD_ENABLE || cmd == UFS_EXTATTR_CMD_DISABLE) &&
+	    !(ump->um_extattr.uepm_flags & UFS_EXTATTR_UEPM_INITIALIZED)) {
+		if (filename_vp != NULL)
+			VOP_UNLOCK(filename_vp);
+		return SET_ERROR(EOPNOTSUPP);
 	}
 
 	switch(cmd) {

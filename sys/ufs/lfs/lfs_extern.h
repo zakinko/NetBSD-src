@@ -197,6 +197,7 @@ extern struct lwp *lfs_cleaner_daemon;
 struct lfs_cleanlog {
 	int nclean, nzero, nmark, must;
 	long prio, avail;
+	char s[120];
 };
 extern struct lfs_cleanlog lfs_cleanlog[];
 extern unsigned lfs_cleanlogn;

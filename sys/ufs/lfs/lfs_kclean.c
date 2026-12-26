@@ -52,6 +52,7 @@ __KERNEL_RCSID(0, "$NetBSD: lfs_kclean.c,v 1.6 2026/09/23 17:47:52 perseant Exp 
 #include <ufs/lfs/lfs_kernel.h>
 #include <ufs/lfs/lfs_extern.h>
 
+unsigned lfs_why[8];
 static int ino_func_setclean(struct lfs_inofuncarg *);
 static int finfo_func_rewrite(struct lfs_finfofuncarg *);
 static int finfo_func_setclean(struct lfs_finfofuncarg *);
@@ -335,11 +336,15 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 		error = ESTALE;
 	} else {
 		error = check_clean_list(fs, ino);
-		if (error)
+		if (error) {
 			vp = NULL;
-		else
+			lfs_why[0]++;
+		} else {
 			error = VFS_VGET(fs->lfs_ivnode->v_mount, ino,
 					 LK_EXCLUSIVE|LK_NOWAIT, &vp);
+			if (error)
+				lfs_why[1]++;
+		}
 	}
 
 	/*
@@ -350,6 +355,8 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 	 * XXX as we are sure that we are moving *only* the old data---?
 	 */
 	if (error || VTOI(vp)->i_gen != gen || (vp->v_uflag & VU_DIROP)) {
+		if (!error)
+			lfs_why[VTOI(vp)->i_gen != gen ? 2 : 3]++;
 		if (vp != NULL && vp != fs->lfs_ivnode) {
 			VOP_UNLOCK(vp);
 			vrele(vp);
@@ -383,6 +390,7 @@ finfo_func_rewrite(struct lfs_finfofuncarg *lffa)
 			lbn = lfs_fi_getblock(fs, fip, j);
 			error = rewrite_block(fs, vp, lbn, *offsetp,
 					      size, &have_finfo);
+			lfs_why[error == ESTALE ? 4 : error ? 5 : 6]++;
 			if (error == ESTALE)
 				error = 0;
 			if (fragsp != NULL && error == 0)
@@ -1044,6 +1052,7 @@ clean(struct lfs *fs)
 	lfs_cleanlog[lfs_cleanlogn % 32].prio = maxprio;
 	lfs_cleanlog[lfs_cleanlogn % 32].must = !!(fs->lfs_flags & LFS_MUSTCLEAN);
 	lfs_cleanlog[lfs_cleanlogn % 32].avail = lfs_sb_getavail(fs);
+	lfs_cleanlog[lfs_cleanlogn % 32].s[0] = 0;
 	lfs_cleanlogn++;
 
 	/*
@@ -1073,8 +1082,15 @@ clean(struct lfs *fs)
 	/* Rewrite the highest-priority segment */
 	if (maxprio > thresh) {
 		direct = offset = 0;
-		(void)lfs_rewrite_segments(fs, &maxsn, 1,
+		memset(lfs_why, 0, sizeof(lfs_why));
+		int e = lfs_rewrite_segments(fs, &maxsn, 1,
 					   &direct, &offset, curlwp);
+		LFS_SEGENTRY(sup, fs, maxsn, bp);
+		snprintf(lfs_cleanlog[(lfs_cleanlogn - 1) % 32].s, 120,
+		    "seg %d err %d left %u notlisted %u locked %u gen %u dirop %u elsewhere %u failed %u moved %u",
+		    maxsn, e, sup->su_nbytes, lfs_why[0], lfs_why[1], lfs_why[2],
+		    lfs_why[3], lfs_why[4], lfs_why[5], lfs_why[6]);
+		LFS_RELEASESEGENTRY(sup, fs, maxsn, bp);
 		DLOG((DLOG_CLEAN, "  direct=%d offset=%d\n", direct, offset));
 		again += direct;
 		fs->lfs_clean_accum += offset;

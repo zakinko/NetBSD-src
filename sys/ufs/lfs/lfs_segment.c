@@ -2122,10 +2122,11 @@ lfs_newseg(struct lfs *fs)
 
 				for (q = lfs_cleanlogn > 32 ? lfs_cleanlogn - 32 : 0;
 				    q < lfs_cleanlogn; q++)
-					printf("PASS %u clean %d zero %d marked %d must %d gain %ld avail %ld\n",
+					printf("PASS %u clean %d zero %d marked %d must %d gain %ld avail %ld %s\n",
 					    q, lfs_cleanlog[q % 32].nclean, lfs_cleanlog[q % 32].nzero,
 					    lfs_cleanlog[q % 32].nmark, lfs_cleanlog[q % 32].must,
-					    lfs_cleanlog[q % 32].prio, lfs_cleanlog[q % 32].avail);
+					    lfs_cleanlog[q % 32].prio, lfs_cleanlog[q % 32].avail,
+					    lfs_cleanlog[q % 32].s);
 				for (sn = 0; sn < lfs_sb_getnseg(fs); sn++) {
 					LFS_SEGENTRY(sup, fs, sn, bp);
 					printf("%s%u/%x", sn % 10 ? " " : "\nSEG ",

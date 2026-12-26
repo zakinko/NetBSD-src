@@ -883,7 +883,7 @@ lfs_cleanerd(void *arg)
 				} else
 					++lfsc;
 				mutex_exit(&lfs_lock);
-				cleaned_something += clean(fs);
+				cleaned_something += lfs_clean(fs);
 			}
  		}
 		if (lfsc == 0) {
@@ -907,6 +907,32 @@ lfs_cleanerd(void *arg)
 
 	/* Done! */
 	kthread_exit(0);
+}
+
+/*
+ * Clean, unless somebody else does.  Mostly this is called by lfs_cleanerd(),
+ * but see lfs_segunlock_relock().
+ */
+int
+lfs_clean(struct lfs *fs)
+{
+	int again;
+
+	mutex_enter(&lfs_lock);
+	if (fs->lfs_cleanlwp != NULL) {
+		mutex_exit(&lfs_lock);
+		return 0;
+	}
+	fs->lfs_cleanlwp = curlwp;
+	mutex_exit(&lfs_lock);
+
+	again = clean(fs);
+
+	mutex_enter(&lfs_lock);
+	fs->lfs_cleanlwp = NULL;
+	mutex_exit(&lfs_lock);
+
+	return again;
 }
 
 /*

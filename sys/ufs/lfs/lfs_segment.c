@@ -638,6 +638,15 @@ lfs_segwrite(struct mount *mp, int flags)
 						lfs_ss_getflags(fs, ssp) & ~(SS_CONT));
 				lfs_finalize_fs_seguse(fs);
 			}
+			if (do_ckp && lfs_cleanerlock_held(fs) &&
+			    curlwp != lfs_cleaner_daemon) {
+				static int probed;
+
+				if (probed++ < 5) {
+					printf("T PROBE shortage in a checkpoint\n");
+					um_error = EAGAIN;
+				}
+			}
 			if (do_ckp && um_error) {
 				/*
 				 * Segments are short.  The cleaner cannot

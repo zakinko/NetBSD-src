@@ -950,6 +950,7 @@ clean(struct lfs *fs)
 	uint32_t __debugused segflags = 0;
 	daddr_t oldsn, bfree, avail;
 	int direct, offset;
+	bool must = (fs->lfs_flags & LFS_MUSTCLEAN) != 0;
 
 	mutex_enter(&lfs_lock);
 	func = fs->lfs_clean_selector;
@@ -964,7 +965,7 @@ clean(struct lfs *fs)
 	 * greedy selector returns bytes.
 	 */
 	thresh = fs->lfs_autoclean.thresh;
-	if (fs->lfs_flags & LFS_MUSTCLEAN)
+	if (must)
 		thresh = fs->lfs_autoclean.mode == LFS_CLEANMODE_GREEDY ?
 		    lfs_sb_getsumsize(fs) + 5 * lfs_sb_getbsize(fs) : 0;
 	else if (thresh < 0) {
@@ -1048,14 +1049,20 @@ clean(struct lfs *fs)
 	}
 
 	/*
-	 * Mostly a file was locked when a segment got its error mark, and
-	 * it can be nearly empty.  Clear the marks if only such segments are
-	 * worth cleaning, or if the best of them gives more than what is
-	 * left.  In the second case take two others first for each mark:
-	 * some segments may never come clean, and must not use up our time.
+	 * If there were nothing but error segments, clear error.
+	 * We will wait to try again.
+	 *
+	 * Mostly a file was locked when a segment got its mark, and it can
+	 * be nearly empty.  If somebody waits for segments, do not put these
+	 * off until all others are full to the last block: try them when no
+	 * other one is worth cleaning, or when the best of them gives more.
+	 * In that case take two others first for each mark, as some may never
+	 * come clean and must not use up our time.  If nobody waits, do not
+	 * start over, or we would clean for ever.
 	 */
-	if (maxeprio > thresh && (maxprio <= thresh ||
-	    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror))) {
+	if (must ? maxeprio > thresh && (maxprio <= thresh ||
+	    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror)) :
+	    maxprio == 0 && maxeprio > 0) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);

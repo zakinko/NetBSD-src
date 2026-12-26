@@ -111,6 +111,7 @@ struct ufsmount {
 		uint64_t q2_bmask;		/* mask for above */
 	    } um_q2;
 	} um_q;
+	ino_t	um_quotaino[MAXQUOTAS];		/* closed by quota1_umount() */
 #define umq1_btime  um_q.um_q1.q1_btime
 #define umq1_itime  um_q.um_q1.q1_itime
 #define umq1_qflags um_q.um_q1.q1_qflags

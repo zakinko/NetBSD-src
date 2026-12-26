@@ -161,6 +161,8 @@ int	qsync(struct mount *);
 
 /* ufs_quota1.c */
 int	quota1_umount(struct mount *, int);
+void	quota1_umount_done(struct mount *);
+void	quota1_resume(struct mount *);
 
 /* ufs_quota2.c */
 int	quota2_umount(struct mount *, int);

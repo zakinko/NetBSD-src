@@ -693,6 +693,9 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 			    UFS_DISCARDOFF);
 			if (ump->um_fstype == UFS1)
 				mp->mnt_flag &= ~MNT_EXTATTR;
+#ifdef QUOTA
+			quota1_umount_done(mp);
+#endif
 		}
 
 		error = ffs_acls(mp, fs->fs_flags);
@@ -1850,6 +1853,9 @@ ffs_unmount(struct mount *mp, int mntflags)
 		return ffs_flush_undo(mp, error);
 	}
 #endif /* WAPBL */
+#ifdef QUOTA
+	quota1_umount_done(mp);
+#endif
 
 	if (ump->um_devvp->v_type != VBAD)
 		spec_node_setmountedfs(ump->um_devvp, NULL);
@@ -1888,6 +1894,9 @@ ffs_flush_undo(struct mount *mp, int error)
 
 #ifndef FFS_NO_SNAPSHOT
 	ffs_snapshot_resume(mp);
+#endif
+#ifdef QUOTA
+	quota1_resume(mp);
 #endif
 #ifdef QUOTA2
 	ffs_quota2_resume(mp);

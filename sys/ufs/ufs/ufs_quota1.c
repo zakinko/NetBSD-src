@@ -58,6 +58,7 @@ __KERNEL_RCSID(0, "$NetBSD: ufs_quota1.c,v 1.28 2026/01/22 03:24:19 riastradh Ex
 
 static int chkdqchg(struct inode *, int64_t, kauth_cred_t, int);
 static int chkiqchg(struct inode *, int32_t, kauth_cred_t, int);
+static int quota1_start(struct lwp *, struct ufsmount *, int, struct vnode *);
 
 /*
  * Update disk usage, and take corrective action.
@@ -281,6 +282,7 @@ quota1_umount(struct mount *mp, int flags)
 	int i, error;
 	struct ufsmount *ump = VFSTOUFS(mp);
 	struct lwp *l = curlwp;
+	struct vnode *vp;
 
 	if ((ump->um_flags & UFS_QUOTA) == 0)
 		return 0;
@@ -288,12 +290,63 @@ quota1_umount(struct mount *mp, int flags)
 	if ((error = vflush(mp, NULLVP, SKIPSYSTEM | flags)) != 0)
 		return error;
 
+	/* A quota file on another file system can wait for the end. */
 	for (i = 0; i < MAXQUOTAS; i++) {
-		if (ump->um_quotas[i] != NULLVP) {
+		vp = ump->um_quotas[i];
+		if (vp != NULLVP && vp->v_mount == mp) {
+			ump->um_quotaino[i] = VTOI(vp)->i_number;
 			quota1_handle_cmd_quotaoff(l, ump, i);
 		}
 	}
 	return 0;
+}
+
+/*
+ * The unmount or the update to read-only cannot fail any more.
+ */
+void
+quota1_umount_done(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	int i;
+
+	for (i = 0; i < MAXQUOTAS; i++) {
+		ump->um_quotaino[i] = 0;
+		if ((ump->um_flags & UFS_QUOTA) != 0 &&
+		    ump->um_quotas[i] != NULLVP)
+			quota1_handle_cmd_quotaoff(curlwp, ump, i);
+	}
+}
+
+/*
+ * The unmount or the update to read-only failed after quota1_umount().
+ * Turn the quotas on again.
+ */
+void
+quota1_resume(struct mount *mp)
+{
+	struct ufsmount *ump = VFSTOUFS(mp);
+	struct vnode *vp;
+	ino_t ino;
+	int error, i;
+
+	for (i = 0; i < MAXQUOTAS; i++) {
+		if ((ino = ump->um_quotaino[i]) == 0)
+			continue;
+		ump->um_quotaino[i] = 0;
+		error = VFS_VGET(mp, ino, LK_EXCLUSIVE, &vp);
+		if (error == 0) {
+			mutex_enter(vp->v_interlock);
+			vp->v_writecount++;
+			mutex_exit(vp->v_interlock);
+			VOP_UNLOCK(vp);
+			/* Not with the credential of who tried to unmount. */
+			error = quota1_start(&lwp0, ump, i, vp);
+		}
+		if (error)
+			printf("%s: can't turn on %s quotas again: %d\n",
+			    mp->mnt_stat.f_mntonname, quotatypes[i], error);
+	}
 }
 
 /*
@@ -308,9 +361,7 @@ quota1_handle_cmd_quotaon(struct lwp *l, struct ufsmount *ump, int type,
     const char *fname)
 {
 	struct mount *mp = ump->um_mountp;
-	struct vnode *vp, **vpp;
-	struct vnode_iterator *marker;
-	struct dquot *dq;
+	struct vnode *vp;
 	int error;
 	struct pathbuf *pb;
 
@@ -329,8 +380,6 @@ quota1_handle_cmd_quotaon(struct lwp *l, struct ufsmount *ump, int type,
 		return SET_ERROR(EOPNOTSUPP);
 	}
 
-	vpp = &ump->um_quotas[type];
-
 	pb = pathbuf_create(fname);
 	if (pb == NULL) {
 		return SET_ERROR(ENOMEM);
@@ -347,6 +396,21 @@ quota1_handle_cmd_quotaon(struct lwp *l, struct ufsmount *ump, int type,
 		(void) vn_close(vp, FREAD|FWRITE, l->l_cred);
 		return SET_ERROR(EACCES);
 	}
+	return quota1_start(l, ump, type, vp);
+}
+
+/*
+ * Use an open file as the quota file.
+ */
+static int
+quota1_start(struct lwp *l, struct ufsmount *ump, int type, struct vnode *vp)
+{
+	struct mount *mp = ump->um_mountp;
+	struct vnode **vpp = &ump->um_quotas[type];
+	struct vnode_iterator *marker;
+	struct dquot *dq;
+	int error = 0;
+
 	if (*vpp != vp)
 		quota1_handle_cmd_quotaoff(l, ump, type);
 	mutex_enter(&dqlock);

@@ -1045,6 +1045,9 @@ clean(struct lfs *fs)
 	 */
 	if (fs->lfs_flags & LFS_MUSTCLEAN) {
 		if (nready + nempty + nzero > 0) {
+			if (nready + nempty == 0)
+				printf("T PROBE checkpoint for nzero=%d nclean=%d\n",
+				    nzero, nclean);
 			DLOG((DLOG_CLEAN, "force checkpoint with nready=%d nempty=%d nzero=%d\n",
 				nready, nempty, nzero));
 			lfs_segwrite(fs->lfs_ivnode->v_mount,

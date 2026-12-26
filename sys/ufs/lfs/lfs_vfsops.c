@@ -1243,6 +1243,7 @@ lfs_mountfs(struct vnode *devvp, struct mount *mp, struct lwp *l)
 	fs->lfs_lastcleaned = (uint32_t)-1;
 	fs->lfs_ntried = 0;
 	fs->lfs_nospace = 0;
+	fs->lfs_cleanlwp = NULL;
 
 	if (rfw && !ronly) {
 		/* Roll forward */

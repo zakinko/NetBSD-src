@@ -951,6 +951,7 @@ clean(struct lfs *fs)
 	daddr_t oldsn, bfree, avail;
 	int direct, offset;
 	bool must = (fs->lfs_flags & LFS_MUSTCLEAN) != 0;
+	bool retry;
 
 	mutex_enter(&lfs_lock);
 	func = fs->lfs_clean_selector;
@@ -1053,16 +1054,19 @@ clean(struct lfs *fs)
 	 * We will wait to try again.
 	 *
 	 * Mostly a file was locked when a segment got its mark, and it can
-	 * be nearly empty.  If somebody waits for segments, do not put these
+	 * be nearly empty.  If somebody waits for space, do not put these
 	 * off until all others are full to the last block: try them when no
 	 * other one is worth cleaning, or when the best of them gives more.
 	 * In that case take two others first for each mark, as some may never
 	 * come clean and must not use up our time.  If nobody waits, do not
 	 * start over, or we would clean for ever.
 	 */
-	if (must ? maxeprio > thresh && (maxprio <= thresh ||
-	    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror)) :
-	    maxprio == 0 && maxeprio > 0) {
+	if (must || fs->lfs_nospace > 0)
+		retry = maxeprio > thresh && (maxprio <= thresh ||
+		    (maxeprio > maxprio && fs->lfs_ntried > 2 * nerror));
+	else
+		retry = maxprio == 0 && maxeprio > 0;
+	if (retry) {
 		DLOG((DLOG_CLEAN, "clear error on %d segments, try again\n",
 		      nerror));
 		lfs_seguse_clrflag_all(fs, SEGUSE_ERROR);

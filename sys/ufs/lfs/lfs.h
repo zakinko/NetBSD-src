@@ -1128,6 +1128,7 @@ struct lfs {
 	/* Sleep address replacing &lfs_avail inside the on-disk superblock */
 	/* XXX: should be replaced with a condvar */
 	int lfs_availsleep;
+	int lfs_nospace;	/* # of LWPs that wait for lfs_avail */
 	/* This one replaces &lfs_nextseg... all ditto */
 	kcondvar_t lfs_nextsegsleep;
 

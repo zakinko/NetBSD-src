@@ -901,10 +901,14 @@ lfs_parse_pseg(struct lfs *fs, daddr_t *offsetp, u_int64_t nextserial,
 			goto err;
 		}
 	} else {
-		/* Don't clog the buffer queue */
+		/*
+		 * Don't clog the buffer queue.  The cleaner comes here with
+		 * the seglock, which whoever flushes already can wait for.
+		 */
 		mutex_enter(&lfs_lock);
-		if (locked_queue_count > LFS_MAX_BUFS ||
-		    locked_queue_bytes > LFS_MAX_BYTES) {
+		if (!LFS_SEGLOCK_HELD(fs) &&
+		    (locked_queue_count > LFS_MAX_BUFS ||
+		     locked_queue_bytes > LFS_MAX_BYTES)) {
 			lfs_flush(fs, SEGM_CKP, 0);
 		}
 		mutex_exit(&lfs_lock);

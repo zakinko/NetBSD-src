@@ -177,6 +177,12 @@ int	wapbl_register_deallocation(struct wapbl *, daddr_t, int, bool,
 		void **);
 void	wapbl_unregister_deallocation(struct wapbl *, void *);
 
+/*
+ * Returns EAGAIN if a long operation that needs this many bytes more in
+ * the log has to be continued in the next transaction.
+ */
+int	wapbl_check_space(struct wapbl *, size_t);
+
 void	wapbl_jlock_assert(struct wapbl *wl);
 void	wapbl_junlock_assert(struct wapbl *wl);
 

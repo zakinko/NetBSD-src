@@ -143,6 +143,9 @@ ufs_wapbl_end(struct mount *mp)
 #define	UFS_WAPBL_UNREGISTER_DEALLOCATION(mp, cookie)			\
 	if (mp->mnt_wapbl) wapbl_unregister_deallocation(mp->mnt_wapbl, cookie)
 
+#define	UFS_WAPBL_CHECK_SPACE(mp, len)					\
+	((mp)->mnt_wapbl ? wapbl_check_space((mp)->mnt_wapbl, len) : 0)
+
 #else /* ! WAPBL */
 #define	UFS_WAPBL_BEGIN(mp) (__USE(mp), 0)
 #define	UFS_WAPBL_END(mp)	do { } while (0)
@@ -154,6 +157,7 @@ ufs_wapbl_end(struct mount *mp)
 #define	UFS_WAPBL_REGISTER_DEALLOCATION(mp, blk, len, cookiep)		0
 #define	UFS_WAPBL_REGISTER_DEALLOCATION_FORCE(mp, blk, len)		0
 #define	UFS_WAPBL_UNREGISTER_DEALLOCATION(mp, cookie)	do { } while (0)
+#define	UFS_WAPBL_CHECK_SPACE(mp, len)			0
 #endif
 
 #endif /* !_UFS_UFS_UFS_WAPBL_H_ */

@@ -300,6 +300,7 @@ struct vattr {
 #define	IO_EXT		0x01000		/* operate on extended attributes */
 #define	IO_DIRECT	0x02000		/* direct I/O hint */
 #define	IO_JOURNALLOCKED 0x04000	/* journal is already locked */
+#define	IO_AGAIN	0x08000		/* caller of truncate repeats on EAGAIN */
 #define	IO_ADV_MASK	0x00003		/* access pattern hint */
 
 #define	IO_ADV_SHIFT	0

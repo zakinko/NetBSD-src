@@ -30,6 +30,7 @@ TESTS_C+=	t_mount
 TESTS_C+=	t_quota2_1
 TESTS_C+=	t_quota2_remount
 TESTS_C+=	t_update_log
+TESTS_C+=	t_wapbl_foreign
 
 LDADD+=-lrumpfs_ffs						# ffs
 LDADD+=-lrumpdev_fss						# snapshot dev

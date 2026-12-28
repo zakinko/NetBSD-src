@@ -13,7 +13,7 @@ ENTRY(__sigsetjmp14)
 	beq	1f
 	li	%r3,0			# how is ignored
 	li	%r4,0			# set = NULL
-	addi	%r5,%r6,100		# &sigmask
+	addi	%r5,%r6,8*(1+24)	# &sigmask
 	_DOSYSCALL(__sigprocmask14)	# assume no error	XXX
 1:
 	mflr	%r11
@@ -42,7 +42,7 @@ ENTRY(__siglongjmp14)
 	mr	%r1,%r10
 	or.	%r7,%r7,%r7
 	beq	1f
-	addi	%r4,%r3,100		# &sigmask
+	addi	%r4,%r3,8*(1+24)	# &sigmask
 	li	%r3,3			# SIG_SETMASK
 	li	%r5,0
 	_DOSYSCALL(__sigprocmask14)	# assume no error	XXX

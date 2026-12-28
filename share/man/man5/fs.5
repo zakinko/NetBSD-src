@@ -29,7 +29,7 @@
 .\"
 .\"     @(#)fs.5	8.2 (Berkeley) 4/19/94
 .\"
-.Dd July 27, 2001
+.Dd December 25, 2026
 .Dt FS 5
 .Os
 .Sh NAME
@@ -162,7 +162,11 @@ struct fs {
 	int32_t	 fs_avgfilesize; /* expected average file size */
 	int32_t	 fs_avgfpdir;	 /* expected # of files per directory */
 	int32_t	 fs_save_cgsize; /* save real cg size to use fs_bsize */
-	int32_t	 fs_sparecon32[26]; /* reserved for future constants */
+	int32_t	 fs_sparecon32[20]; /* reserved for future constants */
+	int32_t	 fs_journal_old_time; /* fs_old_time, fs_clean and ... */
+	uint32_t fs_journal_clean;  /* ... fs_time as last written ... */
+	int64_t	 fs_journal_time;   /* ... with a log */
+	int32_t	 fs_spare3[2];	    /* reserved for future constants */
 	uint32_t fs_flags;	    /* see FS_ flags below */
 /* back to stuff that has been around a while (again) */
 	int32_t	 fs_contigsumsize; /* size of cluster summary array */

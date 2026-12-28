@@ -655,6 +655,7 @@ wapbl_start(struct wapbl ** wlp, struct mount *mp, struct vnode *vp,
 		/* XXX wc->wc_fsid */
 		wc->wc_log_dev_bshift = wl->wl_log_dev_bshift;
 		wc->wc_fs_dev_bshift = wl->wl_fs_dev_bshift;
+		wc->wc_flags = WAPBL_WC_SBCOPY;
 		wl->wl_wc_header = wc;
 		wl->wl_wc_scratch = wapbl_alloc(len);
 	}
@@ -3045,6 +3046,7 @@ wapbl_replay_start(struct wapbl_replay **wrp, struct vnode *vp,
 	wr->wr_circ_off = wch->wc_circ_off;
 	wr->wr_circ_size = wch->wc_circ_size;
 	wr->wr_generation = wch->wc_generation;
+	wr->wr_flags = wch->wc_flags;
 
 	used = wapbl_space_used(wch->wc_circ_size, wch->wc_head, wch->wc_tail);
 
@@ -3408,7 +3410,7 @@ wapbl_replay_write(struct wapbl_replay *wr, struct vnode *fsdevvp)
 
 	scratch = wapbl_alloc(MAXBSIZE);
 
-	for (i = 0; error == 0 && i <= wr->wr_blkhashmask; ++i) {
+	for (i = 0; i <= wr->wr_blkhashmask; ++i) {
 		LIST_FOREACH(wb, &wr->wr_blkhash[i], wb_hash) {
 			off = wb->wb_off;
 			error = wapbl_circ_read(wr, scratch, fsblklen, &off);

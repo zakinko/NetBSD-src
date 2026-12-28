@@ -1039,6 +1039,10 @@ cmpsblks44(const struct fs *sb, struct fs *asb)
 	asb->fs_save_cgsize = sb->fs_save_cgsize;
 	memmove(asb->fs_sparecon32,
 		sb->fs_sparecon32, sizeof sb->fs_sparecon32);
+	asb->fs_journal_old_time = sb->fs_journal_old_time;
+	asb->fs_journal_clean = sb->fs_journal_clean;
+	asb->fs_journal_time = sb->fs_journal_time;
+	memmove(asb->fs_spare3, sb->fs_spare3, sizeof sb->fs_spare3);
 	asb->fs_flags = sb->fs_flags;
 
 	/* Original comment:

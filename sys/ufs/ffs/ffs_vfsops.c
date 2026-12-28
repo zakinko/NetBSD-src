@@ -716,10 +716,10 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 				return EINVAL;
 			}
 #endif
-#ifdef FFS_NO_SNAPSHOT
-			if (fs->fs_snapinum[0] != 0)
-				return EINVAL;
-#endif
+			fs->fs_ronly = 0;
+			fs->fs_clean =
+			    fs->fs_clean == FS_ISCLEAN ? FS_WASCLEAN : 0;
+			fs->fs_fmod = 1;
 #ifdef WAPBL
 			if (fs->fs_flags & FS_DOWAPBL) {
 				const char *nm = mp->mnt_stat.f_mntonname;
@@ -737,29 +737,22 @@ ffs_mount(struct mount *mp, const char *path, void *data, size_t *data_len)
 					return error;
 				}
 				wapbl_replay_stop(mp->mnt_wapbl_replay);
+				fs->fs_clean = FS_WASCLEAN;
 			}
 #endif /* WAPBL */
-			fs->fs_ronly = 0;
-			/* Don't bump fs_clean if we're replaying journal */
-			if (!((fs->fs_flags & FS_DOWAPBL) &&
-			    mp->mnt_wapbl_replay &&
-			    (fs->fs_clean & FS_WASCLEAN)))
-				fs->fs_clean = fs->fs_clean == FS_ISCLEAN ?
-				    FS_WASCLEAN : 0;
-			fs->fs_fmod = 1;
-#ifndef FFS_NO_SNAPSHOT
 			if (fs->fs_snapinum[0] != 0)
+#ifndef FFS_NO_SNAPSHOT
 				ffs_snapshot_mount(mp);
+#else
+				return EINVAL;
 #endif
 		}
 
 #ifdef WAPBL
-		if (fs->fs_ronly == 0) {
-			error = ffs_wapbl_start(mp);
-			if (error) {
-				DPRINTF("ffs_wapbl_start returned %d", error);
-				return error;
-			}
+		error = ffs_wapbl_start(mp);
+		if (error) {
+			DPRINTF("ffs_wapbl_start returned %d", error);
+			return error;
 		}
 #endif /* WAPBL */
 
@@ -2468,6 +2461,12 @@ ffs_sbupdate(struct ufsmount *mp, int waitfor)
 	if (mp->um_flags & UFS_EA) {
 		KASSERT(bfs->fs_magic == FS_UFS2_MAGIC);
 		bfs->fs_magic = FS_UFS2EA_MAGIC;
+	}
+	/* Not for a log that mount -f left alone, see FS_JOURNAL_STALE() */
+	if (mp->um_mountp->mnt_wapbl || mp->um_mountp->mnt_wapbl_replay) {
+		bfs->fs_journal_clean = bfs->fs_clean;
+		bfs->fs_journal_time = bfs->fs_time;
+		bfs->fs_journal_old_time = bfs->fs_old_time;
 	}
 #ifdef FFS_EI
 	if (mp->um_flags & UFS_NEEDSWAP)

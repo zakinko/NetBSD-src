@@ -412,6 +412,9 @@ print_superblock(struct fs *fs, uint16_t *opostbl,
 	    fs->fs_journallocs[0], fs->fs_journallocs[1]);
 	printf("\tloc2 %" PRIu64 "\tloc3 %" PRIu64 "\n",
 	    fs->fs_journallocs[2], fs->fs_journallocs[3]);
+	printf("wapbl old_time %d\tclean 0x%02x\ttime %" PRId64 "\n",
+	    fs->fs_journal_old_time, fs->fs_journal_clean,
+	    fs->fs_journal_time);
 	printf("snapshot inodes");
 	for (int s = 0; s < FSMAXSNAP; s++) {
 		printf(" %u", fs->fs_snapinum[s]);
@@ -885,6 +888,7 @@ print_journal_header(const char *name)
 		(long long)awh.wc_head, (long long)awh.wc_tail);
 	printf("  circ_off    %10lld  circ_size %10lld\n",
 		(long long)awh.wc_circ_off, (long long)awh.wc_circ_size);
+	printf("  flags         %08x\n", awh.wc_flags);
 }
 
 static off_t

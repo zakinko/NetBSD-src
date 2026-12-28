@@ -95,8 +95,16 @@ struct wapbl_wc_header {
 	int64_t		wc_tail;
 	int64_t		wc_circ_off;	/* offset of circ buffer region */
 	int64_t		wc_circ_size;	/* size of circular buffer region */
+	uint32_t	wc_flags;	/* WAPBL_WC_* flags, 0 in older logs */
+	uint32_t	wc_unused;
 	uint8_t		wc_spare[0];	/* actually longer */
 };
+
+/*
+ * wc_flags: with this log, each superblock is written with a copy of what
+ * another system would change in it, see FS_JOURNAL_STALE().
+ */
+#define	WAPBL_WC_SBCOPY		0x00000001
 
 /* list of blocks (on disk)
  * This record is used to describe a set of filesystem blocks,

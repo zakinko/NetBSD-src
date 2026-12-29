@@ -601,7 +601,9 @@ dmstrategy(struct buf *bp)
 	uint64_t buf_start, buf_len, issued_len;
 	uint64_t table_start, table_end;
 	uint64_t start, end;
+	int isread;
 
+	isread = bp->b_flags & B_READ;
 	buf_start = bp->b_blkno * DEV_BSIZE;
 	buf_len = bp->b_bcount;
 
@@ -679,7 +681,7 @@ dmstrategy(struct buf *bp)
 		nestiobuf_done(bp, buf_len - issued_len, EINVAL);
 
 	mutex_enter(&dmv->diskp_mtx);
-	disk_unbusy(dmv->diskp, buf_len, bp ? (bp->b_flags & B_READ) : 0);
+	disk_unbusy(dmv->diskp, buf_len, isread);
 	mutex_exit(&dmv->diskp_mtx);
 
 	dm_table_release(&dmv->table_head, DM_TABLE_ACTIVE);

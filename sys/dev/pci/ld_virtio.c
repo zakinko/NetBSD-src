@@ -39,6 +39,7 @@ __KERNEL_RCSID(0, "$NetBSD: ld_virtio.c,v 1.48 2026/05/22 14:38:51 riastradh Exp
 #include <sys/mutex.h>
 #include <sys/module.h>
 #include <sys/kmem.h>
+#include <sys/proc.h>
 
 #include <dev/ldvar.h>
 #include <dev/pci/virtioreg.h>
@@ -489,7 +490,6 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 	int slot;
 	uint8_t *id_data; /* virtio v1.2 5.2.6 */
 	size_t id_len = 20;
-	bool unload = false;
 
 	if (sc->sc_typename != NULL) {
 		kmem_strfree(sc->sc_typename);
@@ -514,7 +514,7 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 
 	r = virtio_enqueue_prep(vsc, vq, &slot);
 	if (r != 0)
-		goto done;
+		goto fail;
 
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
@@ -526,16 +526,15 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 		aprint_error_dev(sc->sc_dev,
 		    "payload dmamap failed, error code %d\n", r);
 		virtio_enqueue_abort(vsc, vq, slot);
-		goto done;
+		goto fail;
 	}
-	unload = true;
 
 	KASSERT(vr->vr_payload->dm_nsegs <= sc->sc_seg_max);
 	r = virtio_enqueue_reserve(vsc, vq, slot, vr->vr_payload->dm_nsegs +
 	    VIRTIO_BLK_CTRL_SEGMENTS);
 	if (r != 0) {
 		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-		goto done;
+		goto fail;
 	}
 
 	vr->vr_bp = DUMMY_VR_BP;
@@ -564,7 +563,6 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 	                 false);
 	virtio_enqueue_commit(vsc, vq, slot, true);
 
-done:
 	mutex_enter(&sc->sc_sync_wait_lock);
 	while (sc->sc_sync_use != SYNC_DONE) {
 		if (poll) {
@@ -586,11 +584,9 @@ done:
 	cv_broadcast(&sc->sc_sync_wait);
 	mutex_exit(&sc->sc_sync_wait_lock);
 
-	if (unload) {
-		bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
-				0, id_len, BUS_DMASYNC_POSTREAD);
-		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-	}
+	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
+			0, id_len, BUS_DMASYNC_POSTREAD);
+	bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
 
 	if (r == 0) {
 		if (id_data[0] == '\0')
@@ -598,6 +594,16 @@ done:
 		else
 			sc->sc_typename = kmem_strndup(id_data, id_len, KM_NOSLEEP);
 	}
+
+	kmem_free(id_data, id_len);
+
+	return r;
+
+fail:
+	mutex_enter(&sc->sc_sync_wait_lock);
+	sc->sc_sync_use = SYNC_FREE;
+	cv_broadcast(&sc->sc_sync_wait);
+	mutex_exit(&sc->sc_sync_wait_lock);
 
 	kmem_free(id_data, id_len);
 
@@ -930,18 +936,24 @@ ld_virtio_flush(struct ld_softc *ld, bool poll)
 	sc->sc_sync_use = SYNC_BUSY;
 	mutex_exit(&sc->sc_sync_wait_lock);
 
-	r = virtio_enqueue_prep(vsc, vq, &slot);
-	if (r != 0) {
-		return r;
+	for (;;) {
+		r = virtio_enqueue_prep(vsc, vq, &slot);
+		if (r == 0)
+			r = virtio_enqueue_reserve(vsc, vq, slot,
+			    VIRTIO_BLK_CTRL_SEGMENTS);
+		if (r == 0)
+			break;
+		KASSERT(r == EAGAIN);
+
+		/* no free descriptors; wait for a request to complete */
+		if (!poll)
+			kpause("ldvflush", false, 1, NULL);
+		else if (virtio_vq_is_enqueued(vsc, vq))
+			ld_virtio_vq_done(vq);
 	}
 
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
-
-	r = virtio_enqueue_reserve(vsc, vq, slot, VIRTIO_BLK_CTRL_SEGMENTS);
-	if (r != 0) {
-		return r;
-	}
 
 	vr->vr_bp = DUMMY_VR_BP;
 	vr->vr_hdr.type   = virtio_rw32(vsc, VIRTIO_BLK_T_FLUSH);

@@ -605,7 +605,6 @@ dmstrategy(struct buf *bp)
 
 	isread = bp->b_flags & B_READ;
 	buf_start = bp->b_blkno * DEV_BSIZE;
-	buf_len = bp->b_bcount;
 
 	table_end = 0;
 	issued_len = 0;
@@ -624,6 +623,8 @@ dmstrategy(struct buf *bp)
 		biodone(bp);
 		return;
 	}
+	/* A transfer that reaches beyond the end has been shortened. */
+	buf_len = bp->b_bcount;
 
 	/*
 	 * disk(9) is part of device structure and it can't be used without

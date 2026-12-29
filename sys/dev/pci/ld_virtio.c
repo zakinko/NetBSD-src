@@ -180,6 +180,7 @@ struct ld_virtio_softc {
 	enum {
 		SYNC_FREE, SYNC_BUSY, SYNC_DONE
 	}			sc_sync_use;
+	bool			sc_sync_want;	/* a flush needs descriptors */
 	kcondvar_t		sc_sync_wait;
 	kmutex_t		sc_sync_wait_lock;
 	uint8_t			sc_sync_status;
@@ -490,7 +491,6 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 	int slot;
 	uint8_t *id_data; /* virtio v1.2 5.2.6 */
 	size_t id_len = 20;
-	bool unload = false;
 
 	if (sc->sc_typename != NULL) {
 		kmem_strfree(sc->sc_typename);
@@ -515,7 +515,7 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 
 	r = virtio_enqueue_prep(vsc, vq, &slot);
 	if (r != 0)
-		goto done;
+		goto fail;
 
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
@@ -527,16 +527,15 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 		aprint_error_dev(sc->sc_dev,
 		    "payload dmamap failed, error code %d\n", r);
 		virtio_enqueue_abort(vsc, vq, slot);
-		goto done;
+		goto fail;
 	}
-	unload = true;
 
 	KASSERT(vr->vr_payload->dm_nsegs <= sc->sc_seg_max);
 	r = virtio_enqueue_reserve(vsc, vq, slot, vr->vr_payload->dm_nsegs +
 	    VIRTIO_BLK_CTRL_SEGMENTS);
 	if (r != 0) {
 		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-		goto done;
+		goto fail;
 	}
 
 	vr->vr_bp = DUMMY_VR_BP;
@@ -565,7 +564,6 @@ ld_virtio_info(struct ld_softc *ld, bool poll)
 	                 false);
 	virtio_enqueue_commit(vsc, vq, slot, true);
 
-done:
 	mutex_enter(&sc->sc_sync_wait_lock);
 	while (sc->sc_sync_use != SYNC_DONE) {
 		if (poll) {
@@ -587,11 +585,9 @@ done:
 	cv_broadcast(&sc->sc_sync_wait);
 	mutex_exit(&sc->sc_sync_wait_lock);
 
-	if (unload) {
-		bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
-				0, id_len, BUS_DMASYNC_POSTREAD);
-		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
-	}
+	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_payload,
+			0, id_len, BUS_DMASYNC_POSTREAD);
+	bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
 
 	if (r == 0) {
 		if (id_data[0] == '\0')
@@ -599,6 +595,16 @@ done:
 		else
 			sc->sc_typename = kmem_strndup(id_data, id_len, KM_NOSLEEP);
 	}
+
+	kmem_free(id_data, id_len);
+
+	return r;
+
+fail:
+	mutex_enter(&sc->sc_sync_wait_lock);
+	sc->sc_sync_use = SYNC_FREE;
+	cv_broadcast(&sc->sc_sync_wait);
+	mutex_exit(&sc->sc_sync_wait_lock);
 
 	kmem_free(id_data, id_len);
 
@@ -619,6 +625,10 @@ ld_virtio_start(struct ld_softc *ld, struct buf *bp)
 
 	if (sc->sc_readonly && !isread)
 		return EIO;
+
+	/* Leave the descriptors to ld_virtio_flush(), which starts us again. */
+	if (atomic_load_relaxed(&sc->sc_sync_want))
+		return EAGAIN;
 
 	r = virtio_enqueue_prep(vsc, vq, &slot);
 	if (r != 0)
@@ -742,6 +752,12 @@ ld_virtio_vq_done1(struct ld_virtio_softc *sc, struct virtio_softc *vsc,
 	}
 
 	virtio_dequeue_commit(vsc, vq, slot);
+
+	if (atomic_load_relaxed(&sc->sc_sync_want)) {
+		mutex_enter(&sc->sc_sync_wait_lock);
+		cv_broadcast(&sc->sc_sync_wait);
+		mutex_exit(&sc->sc_sync_wait_lock);
+	}
 
 	switch (rt) {
 	case VIRTIO_BLK_T_OUT:
@@ -917,6 +933,7 @@ ld_virtio_flush(struct ld_softc *ld, bool poll)
 	const uint64_t features = virtio_features(vsc);
 	struct virtqueue *vq = &sc->sc_vq;
 	struct virtio_blk_req *vr;
+	bool waited;
 	int slot;
 	int r;
 
@@ -924,7 +941,27 @@ ld_virtio_flush(struct ld_softc *ld, bool poll)
 		return 0;
 
 	mutex_enter(&sc->sc_sync_wait_lock);
-	while (sc->sc_sync_use != SYNC_FREE) {
+	for (;;) {
+		if (sc->sc_sync_use == SYNC_FREE) {
+			r = virtio_enqueue_prep(vsc, vq, &slot);
+			if (r == 0)
+				r = virtio_enqueue_reserve(vsc, vq, slot,
+				    VIRTIO_BLK_CTRL_SEGMENTS);
+			if (r == 0)
+				break;
+			KASSERT(r == EAGAIN);
+
+			/*
+			 * No free descriptors.  Have ld_virtio_start()
+			 * leave us those of the next requests that
+			 * complete, or we may wait for as long as there
+			 * is something to read or write.
+			 */
+			if (!sc->sc_sync_want) {
+				atomic_store_relaxed(&sc->sc_sync_want, true);
+				continue;
+			}
+		}
 		if (poll) {
 			mutex_exit(&sc->sc_sync_wait_lock);
 			if (virtio_vq_is_enqueued(vsc, vq))
@@ -935,20 +972,12 @@ ld_virtio_flush(struct ld_softc *ld, bool poll)
 		cv_wait(&sc->sc_sync_wait, &sc->sc_sync_wait_lock);
 	}
 	sc->sc_sync_use = SYNC_BUSY;
+	waited = sc->sc_sync_want;
+	atomic_store_relaxed(&sc->sc_sync_want, false);
 	mutex_exit(&sc->sc_sync_wait_lock);
-
-	r = virtio_enqueue_prep(vsc, vq, &slot);
-	if (r != 0) {
-		return r;
-	}
 
 	vr = &sc->sc_reqs[slot];
 	KASSERT(vr->vr_bp == NULL);
-
-	r = virtio_enqueue_reserve(vsc, vq, slot, VIRTIO_BLK_CTRL_SEGMENTS);
-	if (r != 0) {
-		return r;
-	}
 
 	vr->vr_bp = DUMMY_VR_BP;
 	vr->vr_hdr.type   = virtio_rw32(vsc, VIRTIO_BLK_T_FLUSH);
@@ -971,6 +1000,10 @@ ld_virtio_flush(struct ld_softc *ld, bool poll)
 			 sizeof(uint8_t),
 			 false);
 	virtio_enqueue_commit(vsc, vq, slot, true);
+
+	/* Start what ld_virtio_start() turned away meanwhile. */
+	if (waited)
+		dk_start(&ld->sc_dksc, NULL);
 
 	mutex_enter(&sc->sc_sync_wait_lock);
 	while (sc->sc_sync_use != SYNC_DONE) {

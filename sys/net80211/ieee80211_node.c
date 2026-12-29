@@ -1278,10 +1278,12 @@ static void
 saveie(u_int8_t **iep, const u_int8_t *ie)
 {
 
-	if (ie == NULL)
-		*iep = NULL;
-	else
+	if (ie != NULL)
 		ieee80211_saveie(iep, ie);
+	else if (*iep != NULL) {
+		free(*iep, M_DEVBUF);
+		*iep = NULL;
+	}
 }
 
 /*

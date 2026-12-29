@@ -524,7 +524,7 @@ dk_discard(struct dk_softc *dksc, dev_t dev, off_t pos, off_t len)
 		/* enough data to please the bounds checking code */
 		bp->b_error = 0;
 		bp->b_dev = dev;
-		bp->b_blkno = (daddr_t)(pos / secsize);
+		bp->b_blkno = btodb(pos);
 		bp->b_bcount = lmin(len, maxsz);
 		bp->b_flags = B_WRITE;
 

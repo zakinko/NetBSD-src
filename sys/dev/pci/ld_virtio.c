@@ -156,6 +156,7 @@ struct virtio_blk_req {
 	uint8_t				vr_status;
 	struct buf			*vr_bp;
 #define DUMMY_VR_BP				((void *)1)
+#define DUMP_VR_BP				((void *)2)
 	bus_dmamap_t			vr_cmdsts;
 	bus_dmamap_t			vr_payload;
 	void *				vr_datap;
@@ -691,6 +692,12 @@ ld_virtio_vq_done1(struct ld_virtio_softc *sc, struct virtio_softc *vsc,
 	struct buf *bp = vr->vr_bp;
 	const uint32_t rt = virtio_rw32(vsc, vr->vr_hdr.type);
 
+	if (bp == DUMP_VR_BP) {
+		/* ld_virtio_dump() waits for this and does the rest. */
+		atomic_store_release(&vr->vr_bp, NULL);
+		return;
+	}
+
 	vr->vr_bp = NULL;
 
 	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_cmdsts,
@@ -782,33 +789,31 @@ ld_virtio_dump(struct ld_softc *ld, void *data, daddr_t blkno, int blkcnt)
 	if (sc->sc_readonly)
 		return EIO;
 
+again:
 	r = virtio_enqueue_prep(vsc, vq, &slot);
-	if (r != 0) {
-		if (r == EAGAIN) { /* no free slot; dequeue first */
-			while (!virtio_vq_is_enqueued(vsc, vq))
-				delay(100);
-			ld_virtio_vq_done(vq);
-			r = virtio_enqueue_prep(vsc, vq, &slot);
-			if (r != 0)
-				return r;
-		}
+	if (r == EAGAIN)
+		goto full;
+	if (r != 0)
 		return r;
-	}
 	vr = &sc->sc_reqs[slot];
 	r = bus_dmamap_load(virtio_dmat(vsc), vr->vr_payload,
 			    data, blkcnt*ld->sc_secsize, NULL,
 			    BUS_DMA_WRITE|BUS_DMA_NOWAIT);
-	if (r != 0)
+	if (r != 0) {
+		virtio_enqueue_abort(vsc, vq, slot);
 		return r;
+	}
 
 	r = virtio_enqueue_reserve(vsc, vq, slot, vr->vr_payload->dm_nsegs +
 	    VIRTIO_BLK_CTRL_SEGMENTS);
 	if (r != 0) {
 		bus_dmamap_unload(virtio_dmat(vsc), vr->vr_payload);
+		if (r == EAGAIN)
+			goto full;
 		return r;
 	}
 
-	vr->vr_bp = (void*)0xdeadbeef;
+	vr->vr_bp = DUMP_VR_BP;
 	vr->vr_hdr.type   = virtio_rw32(vsc, VIRTIO_BLK_T_OUT);
 	vr->vr_hdr.ioprio = virtio_rw32(vsc, 0);
 	vr->vr_hdr.sector = virtio_rw64(vsc,
@@ -836,19 +841,13 @@ ld_virtio_dump(struct ld_softc *ld, void *data, daddr_t blkno, int blkcnt)
 			 false);
 	virtio_enqueue_commit(vsc, vq, slot, true);
 
-	for ( ; ; ) {
-		int dslot;
-
-		while (!virtio_vq_is_enqueued(vsc, vq))
-			continue;
-		r = virtio_dequeue(vsc, vq, &dslot, NULL);
-		if (r != 0)
-			continue;
-		if (dslot != slot) {
-			ld_virtio_vq_done1(sc, vsc, vq, dslot);
-			continue;
-		} else
-			break;
+	/*
+	 * The interrupt handler may still run on another CPU and take
+	 * our completion.
+	 */
+	while (atomic_load_acquire(&vr->vr_bp) != NULL) {
+		if (virtio_vq_is_enqueued(vsc, vq))
+			ld_virtio_vq_done(vq);
 	}
 
 	bus_dmamap_sync(virtio_dmat(vsc), vr->vr_cmdsts,
@@ -868,6 +867,14 @@ ld_virtio_dump(struct ld_softc *ld, void *data, daddr_t blkno, int blkcnt)
 	virtio_dequeue_commit(vsc, vq, slot);
 
 	return r;
+
+full:
+	/* no free descriptors; dequeue first */
+	if (virtio_vq_is_enqueued(vsc, vq))
+		ld_virtio_vq_done(vq);
+	else
+		delay(100);
+	goto again;
 }
 
 static int

@@ -95,7 +95,7 @@ write_one(int fd, off_t discard_size, off_t first_byte)
 int
 main(int argc, char *argv[])
 {
-	off_t first_byte = 0, end_offset = 0;
+	off_t first_byte = 0;
 	/* doing a terabyte at a time leads to ATA timeout issues */
 	off_t max_per_call = 32 * 1024 * 1024;
 	off_t discard_size;
@@ -163,9 +163,6 @@ main(int argc, char *argv[])
 			    (long long)max_per_call);
 	}
 	
-	if (length)
-		end_offset = first_byte + length;
-
 	if (argc != 1)
 		usage("not one arg left\n");
 
@@ -213,13 +210,14 @@ main(int argc, char *argv[])
 
 	size -= first_byte;
 
-	if (end_offset) {
-		if (end_offset > size) {
-			fprintf(stderr, "end_offset %lld > size %lld\n",
-			    (long long)end_offset, (long long)size);
+	/* size is what is left after first_byte */
+	if (length) {
+		if (length > size) {
+			fprintf(stderr, "length %lld > remaining size %lld\n",
+			    (long long)length, (long long)size);
 			usage("");
 		}
-		size = end_offset;
+		size = length;
 	}
 
 	if (verbose) {

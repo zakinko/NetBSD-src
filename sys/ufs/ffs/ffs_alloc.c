@@ -500,7 +500,7 @@ ffs_realloccg(struct inode *ip, daddr_t lbprev, daddr_t bprev, daddr_t bpref,
 			/* this should never fail */
 			error = UFS_WAPBL_REGISTER_DEALLOCATION_FORCE(
 			    ip->i_ump->um_mountp, FFS_FSBTODB(fs, bprev),
-			    osize);
+			    osize, NULL);
 			if (error)
 				panic("ffs_realloccg: dealloc registration failed");
 		} else {
@@ -1819,6 +1819,23 @@ ffs_blkfree(struct fs *fs, struct vnode *devvp, daddr_t bno, long size,
 		mutex_exit(&ts->wqlk);
 		workqueue_enqueue(ts->wq, &td->wk, NULL);
 	}
+}
+
+/*
+ * Give back what ffs_alloc() has just allocated, before it is used.
+ *
+ * Nothing has been written to it, so the snapshots need not know.
+ */
+void
+ffs_unalloc(struct inode *ip, daddr_t bno, int size, kauth_cred_t cred)
+{
+
+	ffs_blkfree_cg(ip->i_fs, ip->i_devvp, bno, size);
+	DIP_ADD(ip, blocks, -btodb(size));
+	ip->i_flag |= IN_CHANGE | IN_UPDATE;
+#if defined(QUOTA) || defined(QUOTA2)
+	(void)chkdq(ip, -btodb(size), cred, FORCE);
+#endif
 }
 
 /*

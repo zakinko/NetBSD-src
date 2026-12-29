@@ -46,6 +46,7 @@
 #include <err.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <util.h>
 
 static bool secure = false;
 static bool zeroout = false;
@@ -174,8 +175,9 @@ main(int argc, char *argv[])
 	if (size == 0) {
 		struct dkwedge_info dkw;
 
-		if (ioctl(fd, DIOCGWEDGEINFO, &dkw) == 0) {
-			size = dkw.dkw_size * DEV_BSIZE;
+		/* dkw_size is in sectors of the parent disk */
+		if (ioctl(fd, DIOCGWEDGEINFO, &dkw) == 0 &&
+		    ioctl(fd, DIOCGMEDIASIZE, &size) == 0) {
 			if (verbose)
 				printf("%s: wedge size is %lld\n", name,
 				    (long long)size);
@@ -188,8 +190,11 @@ main(int argc, char *argv[])
 		if (ioctl(fd, DIOCGDINFO, &dl) != -1) {
 			unsigned part = DISKPART(sb.st_rdev);
 
-			size = (uint64_t)dl.d_partitions[part].p_size *
-			    dl.d_secsize;
+			/* p_size of the raw partition has only 32 bits */
+			if ((int)part != getrawpartition() ||
+			    ioctl(fd, DIOCGMEDIASIZE, &size) != 0)
+				size = (uint64_t)dl.d_partitions[part].p_size *
+				    dl.d_secsize;
 			if (verbose)
 				printf("%s: partition %u disklabel size is"
 				       " %lld\n", name, part, (long long)size);

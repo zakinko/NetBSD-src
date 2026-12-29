@@ -6,4 +6,7 @@ MAN=	blkdiscard.8
 LINKS=	${BINDIR}/blkdiscard ${BINDIR}/fdiscard
 MLINKS=	blkdiscard.8 fdiscard.8
 
+DPADD+=	${LIBUTIL}
+LDADD+=	-lutil
+
 .include <bsd.prog.mk>

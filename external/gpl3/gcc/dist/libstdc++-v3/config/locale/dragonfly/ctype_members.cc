@@ -35,7 +35,11 @@
 
 #include "xlocale_port.h"
 
-#ifndef _ISbit
+#if defined(__NetBSD__)
+// The mask bits are those of <sys/ctype_bits.h>, 0x0001 to 0x2000.
+#undef _ISbit
+#define _ISbit(bit) (1 << (bit))
+#elif !defined(_ISbit)
 #define _ISbit(bit) ((bit) < 8 ? ((1 << (bit)) << 8) : ((1 << (bit)) >> 8))
 #endif
 
@@ -98,11 +102,9 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
       case graph:
 	__ret = wctype_l("graph", (locale_t)_M_c_locale_ctype);
 	break;
-#ifndef __NetBSD__
       case blank:
 	__ret = wctype_l("blank", (locale_t)_M_c_locale_ctype);
 	break;
-#endif
       default:
 	__ret = __wmask_type();
       }
@@ -270,7 +272,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 	 __j < sizeof(_M_widen) / sizeof(wint_t); ++__j)
       _M_widen[__j] = btowc(__j);
 
-    for (size_t __k = 0; __k <= 11; ++__k)
+    for (size_t __k = 0; __k <= 15; ++__k)
       {
 	_M_bit[__k] = static_cast<mask>(_ISbit(__k));
 	_M_wmask[__k] = _M_convert_to_wmask(_M_bit[__k]);

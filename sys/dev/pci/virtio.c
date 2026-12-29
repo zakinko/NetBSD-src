@@ -1320,14 +1320,22 @@ virtio_dequeue(struct virtio_softc *sc, struct virtqueue *vq,
     int *slotp, int *lenp)
 {
 	uint16_t slot, usedidx;
+	int len;
 
-	if (vq->vq_used_idx == virtio_rw16(sc, vq->vq_used->idx))
-		return ENOENT;
+	/*
+	 * A caller may poll while the interrupt handler runs on another
+	 * CPU, so look at the ring and take the element in one step.
+	 */
 	mutex_enter(&vq->vq_uring_lock);
+	if (vq->vq_used_idx == virtio_rw16(sc, vq->vq_used->idx)) {
+		mutex_exit(&vq->vq_uring_lock);
+		return ENOENT;
+	}
 	usedidx = vq->vq_used_idx++;
-	mutex_exit(&vq->vq_uring_lock);
 	usedidx %= vq->vq_num;
 	slot = virtio_rw32(sc, vq->vq_used->ring[usedidx].id);
+	len = virtio_rw32(sc, vq->vq_used->ring[usedidx].len);
+	mutex_exit(&vq->vq_uring_lock);
 
 	if (vq->vq_descx[slot].use_indirect)
 		vq_sync_indirect(sc, vq, slot, BUS_DMASYNC_POSTWRITE);
@@ -1335,7 +1343,7 @@ virtio_dequeue(struct virtio_softc *sc, struct virtqueue *vq,
 	if (slotp)
 		*slotp = slot;
 	if (lenp)
-		*lenp = virtio_rw32(sc, vq->vq_used->ring[usedidx].len);
+		*lenp = len;
 
 	return 0;
 }

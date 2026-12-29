@@ -323,9 +323,8 @@ dm_target_stripe_sync(dm_table_entry_t *table_en)
 	cmd = 1;
 
 	TAILQ_FOREACH(tlc, &tsc->stripe_devs, entries) {
-		if ((err = VOP_IOCTL(tlc->pdev->pdev_vnode, DIOCCACHESYNC,
-			    &cmd, FREAD|FWRITE, kauth_cred_get())) != 0)
-			return err;
+		err = dm_sync_result(err, VOP_IOCTL(tlc->pdev->pdev_vnode,
+		    DIOCCACHESYNC, &cmd, FREAD|FWRITE, kauth_cred_get()));
 	}
 
 	return err;

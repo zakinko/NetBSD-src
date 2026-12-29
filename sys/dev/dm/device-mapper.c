@@ -526,6 +526,7 @@ disk_ioctl_switch(dev_t dev, unsigned long cmd, void *data)
 	{
 		dm_table_entry_t *table_en;
 		dm_table_t *tbl;
+		int ret = 0;
 
 		if ((dmv = dm_dev_lookup(NULL, NULL, minor(dev))) == NULL)
 			return ENODEV;
@@ -541,10 +542,11 @@ disk_ioctl_switch(dev_t dev, unsigned long cmd, void *data)
 		 */
 		SLIST_FOREACH(table_en, tbl, next)
 			if (table_en->target->sync)
-				table_en->target->sync(table_en);
+				ret = dm_sync_result(ret,
+				    table_en->target->sync(table_en));
 		dm_table_release(&dmv->table_head, DM_TABLE_ACTIVE);
 		dm_dev_unbusy(dmv);
-		break;
+		return ret;
 	}
 	case DIOCGSECTORSIZE:
 	{
@@ -585,6 +587,27 @@ disk_ioctl_switch(dev_t dev, unsigned long cmd, void *data)
 	}
 
 	return 0;
+}
+
+/*
+ * The result of several cache flushes, of which another one has ended with
+ * error.  The first failure counts.  Not all disks have a cache, that is none.
+ */
+int
+dm_sync_result(int ret, int error)
+{
+
+	if (ret != 0)
+		return ret;
+	switch (error) {
+	case ENOTTY:
+	case ENODEV:
+	case EOPNOTSUPP:
+	case EPASSTHROUGH:
+		return 0;
+	default:
+		return error;
+	}
 }
 
 /*

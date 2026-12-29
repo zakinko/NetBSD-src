@@ -206,6 +206,7 @@ typedef struct dm_target {
 
 /* device-mapper */
 void dmgetproperties(struct disk *, dm_table_head_t *);
+int dm_sync_result(int, int);
 
 /* Generic function used to convert char to string */
 uint64_t atoi64(const char *);

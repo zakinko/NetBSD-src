@@ -94,7 +94,7 @@ __KERNEL_RCSID(0, "$NetBSD: ffs_inode.c,v 1.133 2026/12/10 21:24:29 christos Exp
 #include <ufs/ffs/ffs_extern.h>
 
 static int ffs_indirtrunc(struct inode *, daddr_t, daddr_t, daddr_t, int,
-			  int64_t *);
+			  int, int64_t *);
 
 /*
  * Update the access, modified, and inode change times as specified
@@ -491,7 +491,7 @@ ffs_truncate(struct vnode *ovp, off_t length, int ioflag, kauth_cred_t cred)
 			    
 			error = ffs_indirtrunc(oip, indir_lbn[level],
 			    FFS_FSBTODB(fs, bn), lastiblock[level], level,
-			    &blocksreleased);
+			    ioflag, &blocksreleased);
 			if (error) {
 				if (dcookie) {
 					UFS_WAPBL_UNREGISTER_DEALLOCATION(
@@ -629,7 +629,7 @@ out:
  */
 static int
 ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
-    int level, int64_t *countp)
+    int level, int ioflag, int64_t *countp)
 {
 	int i;
 	struct buf *bp;
@@ -747,12 +747,24 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 			if (error)
 				goto out;
 		} else {
+			/*
+			 * A snapshot that takes the block changes its own
+			 * block of pointers.  For a scattered file that
+			 * can be another one each time.
+			 */
+			if (ioflag & IO_AGAIN) {
+				error = UFS_WAPBL_CHECK_SPACE(
+				    ip->i_ump->um_mountp, fs->fs_bsize);
+				if (error)
+					goto out;
+			}
 			dcookie = NULL;
 		}
 
 		if (level > SINGLE) {
 			error = ffs_indirtrunc(ip, nlbn, FFS_FSBTODB(fs, nb),
-					       (daddr_t)-1, level - 1, countp);
+					       (daddr_t)-1, level - 1, ioflag,
+					       countp);
 			if (error) {
 				if (dcookie) {
 					UFS_WAPBL_UNREGISTER_DEALLOCATION(
@@ -779,7 +791,7 @@ ffs_indirtrunc(struct inode *ip, daddr_t lbn, daddr_t dbn, daddr_t lastbn,
 		nb = RBAP(ip, i);
 		if (nb != 0) {
 			error = ffs_indirtrunc(ip, nlbn, FFS_FSBTODB(fs, nb),
-					       last, level - 1, countp);
+					       last, level - 1, ioflag, countp);
 			if (error)
 				goto out;
 		}

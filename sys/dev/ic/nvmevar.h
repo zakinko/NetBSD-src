@@ -235,5 +235,7 @@ void	nvme_ns_free(struct nvme_softc *, uint16_t);
 int	nvme_ns_dobio(struct nvme_softc *, uint16_t, void *,
     struct buf *, void *, size_t, int, daddr_t, int, nvme_nnc_done);
 int	nvme_ns_sync(struct nvme_softc *, uint16_t, int);
+bool	nvme_has_dsm(struct nvme_softc *);
+int	nvme_ns_discard(struct nvme_softc *, uint16_t, daddr_t, uint32_t);
 int	nvme_admin_getcache(struct nvme_softc *, int *);
 int	nvme_admin_setcache(struct nvme_softc *, int);

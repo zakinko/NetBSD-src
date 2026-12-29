@@ -74,6 +74,7 @@ static void	ld_config_interrupts (device_t);
 static int	ld_lastclose(device_t);
 static int	ld_discard(device_t, off_t, off_t);
 static int	ld_flush(device_t, bool);
+static void	ld_reqdone(struct ld_softc *);
 
 static dev_type_open(ldopen);
 static dev_type_close(ldclose);
@@ -182,6 +183,7 @@ ldadjqparam(struct ld_softc *sc, int xmax)
 
 	mutex_enter(&sc->sc_mutex);
 	sc->sc_maxqueuecnt = xmax;
+	cv_broadcast(&sc->sc_drain);
 	mutex_exit(&sc->sc_mutex);
 
 	return (0);
@@ -321,6 +323,7 @@ ld_resume(device_t dev, const pmf_qual_t *qual)
 	mutex_enter(&sc->sc_mutex);
 	KASSERT(sc->sc_flags & LDF_SUSPEND);
 	sc->sc_flags &= ~LDF_SUSPEND;
+	cv_broadcast(&sc->sc_drain);
 	mutex_exit(&sc->sc_mutex);
 
 	/* Restart any pending queued requests.  */
@@ -522,9 +525,18 @@ ld_diskstart(device_t dev, struct buf *bp)
 void
 lddone(struct ld_softc *sc, struct buf *bp)
 {
-	struct dk_softc *dksc = &sc->sc_dksc;
 
-	dk_done(dksc, bp);
+	dk_done(&sc->sc_dksc, bp);
+	ld_reqdone(sc);
+}
+
+/*
+ * A request counted in sc_queuecnt is done.
+ */
+static void
+ld_reqdone(struct ld_softc *sc)
+{
+	struct dk_softc *dksc = &sc->sc_dksc;
 
 	mutex_enter(&sc->sc_mutex);
 	if (--sc->sc_queuecnt <= sc->sc_maxqueuecnt) {
@@ -696,6 +708,21 @@ ld_discard(device_t dev, off_t pos, off_t len)
 	if (sc->sc_discard == NULL)
 		return (ENODEV);
 
+	/*
+	 * A discard does not go through ld_diskstart().  Count it, so
+	 * that suspend and detach wait for it, and hold it back while
+	 * the disk is suspended.
+	 */
+	mutex_enter(&sc->sc_mutex);
+	while ((sc->sc_flags & LDF_SUSPEND) != 0 && sc->sc_maxqueuecnt > 0)
+		cv_wait(&sc->sc_drain, &sc->sc_mutex);
+	if (sc->sc_maxqueuecnt == 0) {
+		mutex_exit(&sc->sc_mutex);
+		return ENXIO;
+	}
+	sc->sc_queuecnt++;
+	mutex_exit(&sc->sc_mutex);
+
 	if ((sc->sc_flags & LDF_MPSAFE) == 0)
 		KERNEL_LOCK(1, curlwp);
 
@@ -716,6 +743,8 @@ ld_discard(device_t dev, off_t pos, off_t len)
 
 	if ((sc->sc_flags & LDF_MPSAFE) == 0)
 		KERNEL_UNLOCK_ONE(curlwp);
+
+	ld_reqdone(sc);
 
 	return error;
 }

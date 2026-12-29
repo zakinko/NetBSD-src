@@ -61,6 +61,7 @@ CFATTACH_DECL_NEW(ld_nvme, sizeof(struct ld_nvme_softc),
 static int	ld_nvme_start(struct ld_softc *, struct buf *);
 static int	ld_nvme_dump(struct ld_softc *, void *, daddr_t, int);
 static int	ld_nvme_flush(struct ld_softc *, bool);
+static int	ld_nvme_discard(struct ld_softc *, struct buf *);
 static int	ld_nvme_getcache(struct ld_softc *, int *);
 static int	ld_nvme_ioctl(struct ld_softc *, u_long, void *, int32_t, bool);
 
@@ -107,6 +108,8 @@ ld_nvme_attach(device_t parent, device_t self, void *aux)
 	ld->sc_start = ld_nvme_start;
 	ld->sc_dump = ld_nvme_dump;
 	ld->sc_ioctl = ld_nvme_ioctl;
+	if (nvme_has_dsm(nsc))
+		ld->sc_discard = ld_nvme_discard;
 	ld->sc_flags = LDF_ENABLED | LDF_NO_RND | LDF_MPSAFE;
 	ld->sc_typename = kmem_asprintf("%s", naa->naa_typename);
 	ldattach(ld, "fcfs");
@@ -187,6 +190,21 @@ ld_nvme_flush(struct ld_softc *ld, bool poll)
 
 	return nvme_ns_sync(sc->sc_nvme, sc->sc_nsid,
 	    poll ? NVME_NS_CTX_F_POLL : 0);
+}
+
+static int
+ld_nvme_discard(struct ld_softc *ld, struct buf *bp)
+{
+	struct ld_nvme_softc *sc = device_private(ld->sc_dv);
+	int error;
+
+	error = nvme_ns_discard(sc->sc_nvme, sc->sc_nsid, bp->b_rawblkno,
+	    (uint32_t)(bp->b_bcount / ld->sc_secsize));
+	if (error)
+		return error;
+
+	lddiscardend(ld, bp);
+	return 0;
 }
 
 static int

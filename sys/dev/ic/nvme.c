@@ -124,6 +124,10 @@ static void	nvme_ns_sync_fill(struct nvme_queue *, struct nvme_ccb *,
 		    void *);
 static void	nvme_ns_sync_done(struct nvme_queue *, struct nvme_ccb *,
 		    struct nvme_cqe *);
+static void	nvme_ns_discard_fill(struct nvme_queue *, struct nvme_ccb *,
+		    void *);
+static void	nvme_ns_discard_done(struct nvme_queue *, struct nvme_ccb *,
+		    struct nvme_cqe *);
 static void	nvme_getcache_fill(struct nvme_queue *, struct nvme_ccb *,
 		    void *);
 static void	nvme_getcache_done(struct nvme_queue *, struct nvme_ccb *,
@@ -961,6 +965,104 @@ nvme_ns_sync_done(struct nvme_queue *q, struct nvme_ccb *ccb,
 		*result = -1;
 
 	nvme_ccb_put(q, ccb);
+}
+
+bool
+nvme_has_dsm(struct nvme_softc *sc)
+{
+	/* sc_identify is filled during attachment */
+	return (sc->sc_identify.oncs & NVME_ID_CTRLR_ONCS_DSM) != 0;
+}
+
+/*
+ * Deallocate nblks logical blocks, starting with blkno. Waits for a free
+ * ccb and for the completion, so the caller must be able to sleep.
+ */
+int
+nvme_ns_discard(struct nvme_softc *sc, uint16_t nsid, daddr_t blkno,
+    uint32_t nblks)
+{
+	/*
+	 * Only the first range is used. Some controllers read the longest
+	 * possible list whatever the number of ranges in the command is.
+	 */
+	const size_t len = sizeof(struct nvme_dsm_range) * NVM_DSM_MAX_RANGES;
+	struct nvme_queue *q = nvme_get_q(sc);
+	struct nvme_dsm_range *range;
+	struct nvme_ccb *ccb;
+	int result = 0;
+	int error;
+
+	range = kmem_zalloc(len, KM_SLEEP);
+	htolem32(&range->llb, nblks);
+	htolem64(&range->slba, blkno);
+
+	ccb = nvme_ccb_get(q, true);
+	KASSERT(ccb != NULL);
+
+	error = bus_dmamap_load(sc->sc_dmat, ccb->ccb_dmamap, range, len,
+	    NULL, BUS_DMA_WAITOK | BUS_DMA_WRITE);
+	if (error) {
+		nvme_ccb_put(q, ccb);
+		goto out;
+	}
+
+	/* the list is no longer than a page, no need for a prp list */
+	KASSERT(ccb->ccb_dmamap->dm_nsegs <= 2);
+	bus_dmamap_sync(sc->sc_dmat, ccb->ccb_dmamap, 0, len,
+	    BUS_DMASYNC_PREWRITE);
+
+	ccb->ccb_done = nvme_ns_discard_done;
+	ccb->ccb_cookie = &result;
+
+	/* namespace context */
+	ccb->nnc_nsid = nsid;
+	ccb->nnc_flags = 0;
+	ccb->nnc_done = NULL;
+
+	nvme_q_submit(sc, q, ccb, nvme_ns_discard_fill);
+
+	/* wait for completion */
+	nvme_q_wait_complete(sc, q, nvme_ns_sync_finished, &result);
+	KASSERT(result != 0);
+
+	if (result < 0)
+		error = EIO;
+out:
+	kmem_free(range, len);
+	return error;
+}
+
+static void
+nvme_ns_discard_fill(struct nvme_queue *q, struct nvme_ccb *ccb, void *slot)
+{
+	struct nvme_sqe *sqe = slot;
+	bus_dmamap_t dmap = ccb->ccb_dmamap;
+
+	sqe->opcode = NVM_CMD_DSM;
+	htolem32(&sqe->nsid, ccb->nnc_nsid);
+
+	htolem64(&sqe->entry.prp[0], dmap->dm_segs[0].ds_addr);
+	if (dmap->dm_nsegs == 2)
+		htolem64(&sqe->entry.prp[1], dmap->dm_segs[1].ds_addr);
+
+	htolem32(&sqe->cdw10, 0);	/* number of ranges, 0's based */
+	htolem32(&sqe->cdw11, NVM_DSM_CDW11_AD);
+}
+
+static void
+nvme_ns_discard_done(struct nvme_queue *q, struct nvme_ccb *ccb,
+    struct nvme_cqe *cqe)
+{
+	struct nvme_softc *sc = q->q_sc;
+	bus_dmamap_t dmap = ccb->ccb_dmamap;
+
+	bus_dmamap_sync(sc->sc_dmat, dmap, 0, dmap->dm_mapsize,
+	    BUS_DMASYNC_POSTWRITE);
+	bus_dmamap_unload(sc->sc_dmat, dmap);
+
+	/* sets the result and frees the ccb */
+	nvme_ns_sync_done(q, ccb, cqe);
 }
 
 static bool

@@ -340,6 +340,18 @@ NVME_CTASSERT(sizeof(struct nvme_cqe) == 16, "bad size for nvme_cqe");
 #define NVM_CMD_WRITE_ZEROES	0x08 /* Write Zeroes */
 #define NVM_CMD_DSM		0x09 /* Dataset Management */
 
+/* Dataset Management, NVM Command Set 1.1, 3.3.3 */
+#define NVM_DSM_CDW11_AD	__BIT(2)	/* Deallocate */
+#define NVM_DSM_MAX_RANGES	256
+
+struct nvme_dsm_range {
+	uint32_t	cattr;	/* Context Attributes */
+	uint32_t	llb;	/* Length in Logical Blocks, 1's based */
+	uint64_t	slba;	/* Starting LBA */
+} __packed __aligned(8);
+NVME_CTASSERT(sizeof(struct nvme_dsm_range) == 16,
+    "bad size for nvme_dsm_range");
+
 /* Features for GET/SET FEATURES */
 /* 0x00 - reserved */
 #define NVM_FEAT_ARBITRATION			0x01

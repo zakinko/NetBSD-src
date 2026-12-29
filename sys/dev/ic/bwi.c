@@ -1981,6 +1981,7 @@ bwi_mac_fw_image_alloc(struct bwi_mac *mac, const char *prefix, int idx,
 		    "firmware image %s has no header\n",
 		    fw_name);
 		error = EIO;
+		firmware_close(fwh);
 		goto fail;
 	}
 
@@ -1997,7 +1998,6 @@ bwi_mac_fw_image_alloc(struct bwi_mac *mac, const char *prefix, int idx,
 	DPRINTF(sc, BWI_DBG_MAC | BWI_DBG_INIT | BWI_DBG_FIRMWARE,
 	    "firmware image %s loaded at %p\n", fw_name, fwi->fwi_data);
 
-	fwi->fwi_data = firmware_malloc(fwi->fwi_size);
 	error = firmware_read(fwh, 0, fwi->fwi_data, fwi->fwi_size);
 	firmware_close(fwh);
 	if (error)

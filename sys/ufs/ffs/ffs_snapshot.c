@@ -292,6 +292,7 @@ ffs_snapshot(struct mount *mp, struct vnode *vp, struct timespec *ctime)
 	}
 	si->si_gen++;
 	mutex_exit(&si->si_lock);
+	ffs_snapshot_wapbl_space(mp);
 
 	vp->v_vflag |= VV_SYSTEM;
 	/*
@@ -1368,6 +1369,38 @@ blocks_in_journal(struct fs *fs)
 }
 
 /*
+ * Return the number of active snapshots.
+ */
+int
+ffs_snapcount(struct mount *mp)
+{
+	struct snap_info *si = VFSTOUFS(mp)->um_snapinfo;
+	struct inode *ip;
+	int n = 0;
+
+	mutex_enter(&si->si_lock);
+	TAILQ_FOREACH(ip, &si->si_snapshots, i_nextsnap)
+		n++;
+	mutex_exit(&si->si_lock);
+
+	return n;
+}
+
+/*
+ * Tell the log what freeing a block may change for the active snapshots,
+ * see ffs_snapblkfree().  For each of them that is a block of pointers, and
+ * for a fragment either its copy or the cylinder group for the copy.
+ */
+void
+ffs_snapshot_wapbl_space(struct mount *mp)
+{
+	size_t space __unused;
+
+	space = 2 * (size_t)ffs_snapcount(mp) * VFSTOUFS(mp)->um_fs->fs_bsize;
+	UFS_WAPBL_SET_DEALLOC_SPACE(mp, space);
+}
+
+/*
  * Decrement extra reference on snapshot when last name is removed.
  * It will not be freed until the last open reference goes away.
  */
@@ -1459,6 +1492,7 @@ ffs_snapremove(struct vnode *vp)
 			mutex_exit(&si->si_snaplock);
 			fscow_disestablish(mp, ffs_copyonwrite, devvp);
 		}
+		ffs_snapshot_wapbl_space(mp);
 		if (ip->i_snapblklist != NULL) {
 			free(ip->i_snapblklist, M_UFSMNT);
 			ip->i_snapblklist = NULL;

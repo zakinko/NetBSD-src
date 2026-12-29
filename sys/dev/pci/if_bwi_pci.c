@@ -188,12 +188,14 @@ bwi_pci_attach(device_t parent, device_t self, void *aux)
 	sc->sc_pci_subvid = PCI_VENDOR(reg);
 	sc->sc_pci_subdid = PCI_PRODUCT(reg);
 
-	if (!pmf_device_register(self, bwi_suspend, bwi_resume))
-		aprint_error_dev(self, "couldn't establish power handler\n");
-
 	error = bwi_attach(sc);
 	if (error)
 		goto fail;
+
+	if (pmf_device_register(self, bwi_suspend, bwi_resume))
+		pmf_class_network_register(self, &sc->sc_if);
+	else
+		aprint_error_dev(self, "couldn't establish power handler\n");
 	return;
 
 fail:

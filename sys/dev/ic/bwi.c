@@ -8839,7 +8839,9 @@ bwi_next_scan(void *xsc)
 
 	s = splnet();
 
-	if (ic->ic_state == IEEE80211_S_SCAN)
+	/* The interface may have been stopped while this was waiting. */
+	if ((ic->ic_ifp->if_flags & IFF_RUNNING) != 0 &&
+	    ic->ic_state == IEEE80211_S_SCAN)
 		ieee80211_next_scan(ic);
 
 	splx(s);
@@ -10383,7 +10385,8 @@ bwi_calibrate(void *xsc)
 
 	s = splnet();
 
-	if (ic->ic_state == IEEE80211_S_RUN) {
+	if ((ic->ic_ifp->if_flags & IFF_RUNNING) != 0 &&
+	    ic->ic_state == IEEE80211_S_RUN) {
 		if (BWI_IS_SDIO(sc)) {
 			struct bwi_task *t;
 

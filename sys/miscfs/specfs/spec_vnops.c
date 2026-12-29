@@ -1088,6 +1088,7 @@ spec_read(void *v)
 	daddr_t bn;
 	int bsize, bscale;
 	struct partinfo pi;
+	off_t size;
 	int n, on;
 	int error = 0;
 	int i, nra;
@@ -1135,10 +1136,15 @@ out:		/* XXX What if the caller held an exclusive lock?  */
 		if (uio->uio_offset < 0)
 			return EINVAL;
 
-		if (bdev_ioctl(vp->v_rdev, DIOCGPARTINFO, &pi, FREAD, l) == 0)
+		if (bdev_ioctl(vp->v_rdev, DIOCGPARTINFO, &pi, FREAD, l) == 0) {
 			bsize = imin(imax(pi.pi_bsize, DEV_BSIZE), MAXBSIZE);
-		else
+			size = (off_t)pi.pi_size * pi.pi_secsize;
+		} else {
 			bsize = BLKDEV_IOSIZE;
+			if (bdev_ioctl(vp->v_rdev, DIOCGMEDIASIZE, &size,
+			    FREAD, l) != 0)
+				size = 0;	/* unknown */
+		}
 
 		bscale = bsize >> DEV_BSHIFT;
 
@@ -1173,6 +1179,14 @@ out:		/* XXX What if the caller held an exclusive lock?  */
 			if (error)
 				break;
 			n = uimin(n, bsize - bp->b_resid);
+			/*
+			 * The driver reads only up to the end of the device
+			 * and does not say so in b_resid.  The rest of the
+			 * buffer is what was in that memory before.
+			 */
+			if (size > 0)
+				n = (int)MIN(n,
+				    MAX(size - uio->uio_offset, 0));
 			error = uiomove((char *)bp->b_data + on, n, uio);
 			brelse(bp, 0);
 		} while (error == 0 && uio->uio_resid > 0 && n != 0);

@@ -381,7 +381,7 @@ static void	vioif_net_sched_handle(struct vioif_softc *,
 		    struct vioif_netqueue *);
 
 /* rx */
-static void	vioif_populate_rx_mbufs_locked(struct vioif_softc *,
+static int	vioif_populate_rx_mbufs_locked(struct vioif_softc *,
 		    struct vioif_netqueue *);
 static int	vioif_rx_intr(void *);
 static void	vioif_rx_handle(void *);
@@ -705,7 +705,7 @@ vioif_init(struct ifnet *ifp)
 	struct virtio_softc *vsc = sc->sc_virtio;
 	struct vioif_netqueue *netq;
 	struct vioif_ctrlqueue *ctrlq = &sc->sc_ctrlq;
-	int r, i;
+	int r, i, nmbufs;
 
 	vioif_stop(ifp, 0);
 
@@ -721,8 +721,17 @@ vioif_init(struct ifnet *ifp)
 		netq = &sc->sc_netqs[VIOIF_NETQ_RXQID(i)];
 
 		mutex_enter(&netq->netq_lock);
-		vioif_populate_rx_mbufs_locked(sc, netq);
+		nmbufs = vioif_populate_rx_mbufs_locked(sc, netq);
 		mutex_exit(&netq->netq_lock);
+
+		if (nmbufs == 0) {
+			log(LOG_ERR, "%s: no mbufs to receive into\n",
+			    ifp->if_xname);
+			/* free those of the other queues */
+			sc->sc_act_nvq_pairs = sc->sc_req_nvq_pairs;
+			vioif_stop(ifp, 0);
+			return ENOBUFS;
+		}
 	}
 
 	virtio_reinit_end(vsc);
@@ -1739,34 +1748,33 @@ vioif_net_intr_disable(struct vioif_softc *sc, struct virtio_softc *vsc)
 /*
  * Receive implementation
  */
-/* enqueue mbufs to receive slots */
-static void
-vioif_populate_rx_mbufs_locked(struct vioif_softc *sc, struct vioif_netqueue *netq)
+/* enqueue an mbuf to a receive slot, a new one if m is NULL; m is consumed */
+static int
+vioif_add_rx_mbuf_locked(struct vioif_softc *sc, struct vioif_netqueue *netq,
+    struct mbuf *m)
 {
 	struct virtqueue *vq = netq->netq_vq;
 	struct virtio_softc *vsc = vq->vq_owner;
-	struct vioif_rx_context *rxc;
+	struct vioif_rx_context *rxc = netq->netq_ctx;
 	struct vioif_net_map *map;
-	struct mbuf *m;
-	int i, r, ndone = 0;
+	int r, slot;
 
 	KASSERT(mutex_owned(&netq->netq_lock));
 
-	rxc = netq->netq_ctx;
+	r = virtio_enqueue_prep(vsc, vq, &slot);
+	if (r == EAGAIN) {
+		m_freem(m);
+		return r;
+	}
+	if (__predict_false(r != 0))
+		panic("enqueue_prep for rx buffers");
 
-	for (i = 0; i < vq->vq_num; i++) {
-		int slot;
-		r = virtio_enqueue_prep(vsc, vq, &slot);
-		if (r == EAGAIN)
-			break;
-		if (__predict_false(r != 0))
-			panic("enqueue_prep for rx buffers");
-
+	if (m == NULL) {
 		MGETHDR(m, M_DONTWAIT, MT_DATA);
 		if (m == NULL) {
 			virtio_enqueue_abort(vsc, vq, slot);
 			rxc->rxc_mbuf_enobufs.ev_count++;
-			break;
+			return ENOBUFS;
 		}
 		MCLAIM(m, &sc->sc_ethercom.ec_rx_mowner);
 		MCLGET(m, M_DONTWAIT);
@@ -1774,35 +1782,51 @@ vioif_populate_rx_mbufs_locked(struct vioif_softc *sc, struct vioif_netqueue *ne
 			virtio_enqueue_abort(vsc, vq, slot);
 			m_freem(m);
 			rxc->rxc_mbuf_enobufs.ev_count++;
-			break;
+			return ENOBUFS;
 		}
 
 		m->m_len = m->m_pkthdr.len = MCLBYTES;
 		m_adj(m, ETHER_ALIGN);
-
-		map = &netq->netq_maps[slot];
-		r = vioif_net_load_mbuf(vsc, map, m, BUS_DMA_READ);
-		if (r != 0) {
-			virtio_enqueue_abort(vsc, vq, slot);
-			m_freem(m);
-			netq->netq_mbuf_load_failed.ev_count++;
-			break;
-		}
-
-		r = vioif_net_enqueue_rx(vsc, vq, slot, map);
-		if (r != 0) {
-			vioif_net_unload_mbuf(vsc, map);
-			netq->netq_enqueue_failed.ev_count++;
-			m_freem(m);
-			/* slot already freed by vioif_net_enqueue_rx */
-			break;
-		}
-
-		ndone++;
 	}
 
-	if (ndone > 0)
-		vioif_notify(vsc, vq);
+	map = &netq->netq_maps[slot];
+	r = vioif_net_load_mbuf(vsc, map, m, BUS_DMA_READ);
+	if (r != 0) {
+		virtio_enqueue_abort(vsc, vq, slot);
+		m_freem(m);
+		netq->netq_mbuf_load_failed.ev_count++;
+		return r;
+	}
+
+	r = vioif_net_enqueue_rx(vsc, vq, slot, map);
+	if (r != 0) {
+		vioif_net_unload_mbuf(vsc, map);
+		netq->netq_enqueue_failed.ev_count++;
+		m_freem(m);
+		/* slot already freed by vioif_net_enqueue_rx */
+		return r;
+	}
+
+	return 0;
+}
+
+/* enqueue mbufs to all free receive slots, and return how many */
+static int
+vioif_populate_rx_mbufs_locked(struct vioif_softc *sc, struct vioif_netqueue *netq)
+{
+	struct virtqueue *vq = netq->netq_vq;
+	int i;
+
+	KASSERT(mutex_owned(&netq->netq_lock));
+
+	for (i = 0; i < vq->vq_num; i++) {
+		if (vioif_add_rx_mbuf_locked(sc, netq, NULL) != 0)
+			break;
+	}
+
+	vioif_notify(vq->vq_owner, vq);
+
+	return i;
 }
 
 /* dequeue received packets */
@@ -1840,6 +1864,18 @@ vioif_rx_deq_locked(struct vioif_softc *sc, struct virtio_softc *vsc,
 		m = vioif_net_dequeue_commit(vsc, vq, slot,
 		    map, BUS_DMASYNC_POSTREAD);
 		KASSERT(m != NULL);
+
+		/*
+		 * If there is no mbuf to take the place of this one, drop the
+		 * packet and use its mbuf again.  Once the queue is empty, no
+		 * interrupt comes any more, and nothing fills the queue.
+		 */
+		if (!netq->netq_stopping &&
+		    vioif_add_rx_mbuf_locked(sc, netq, NULL) != 0) {
+			(void)vioif_add_rx_mbuf_locked(sc, netq, m);
+			if_statinc(ifp, if_ierrors);
+			continue;
+		}
 
 		m->m_len = m->m_pkthdr.len = len - sc->sc_hdr_size;
 		m_set_rcvif(m, ifp);
@@ -1900,7 +1936,7 @@ vioif_rx_handle_locked(void *xnetq, u_int limit)
 
 	more = vioif_rx_deq_locked(sc, vsc, netq, limit, &ndeq);
 	if (ndeq > 0)
-		vioif_populate_rx_mbufs_locked(sc, netq);
+		(void)vioif_populate_rx_mbufs_locked(sc, netq);
 
 	if (more) {
 		vioif_net_sched_handle(sc, netq);

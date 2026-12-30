@@ -1026,8 +1026,8 @@ ieee80211_ioctl_getstastats(struct ieee80211com *ic, struct ieee80211req *ireq)
 
 static void
 get_scan_result(struct ieee80211req_scan_result *sr,
-	const struct ieee80211_node *ni, bool *has_htcap, bool *has_htinfo,
-	bool *has_vhtcap, bool *has_vhtop)
+	const struct ieee80211_node *ni, bool *has_rsnx, bool *has_htcap,
+	bool *has_htinfo, bool *has_vhtcap, bool *has_vhtop)
 {
 	struct ieee80211com *ic = ni->ni_ic;
 	u_int ielen = 0;
@@ -1040,8 +1040,9 @@ get_scan_result(struct ieee80211req_scan_result *sr,
 		ielen += 2+ni->ni_wme_ie[1];
 
 	/*
-	 * HT and VHT capabilities are used for ranking scan results,
-	 * so only add them if there is space.
+	 * wpa_supplicant compares the RSN extension with the one in the
+	 * 4-way handshake.  HT and VHT capabilities are used for ranking
+	 * scan results.  Only add them if there is space.
 	 */
 #define ADDIE(n)							\
 	if (ni->ni_##n##_ie != NULL &&					\
@@ -1051,6 +1052,7 @@ get_scan_result(struct ieee80211req_scan_result *sr,
 	} else {							\
 		*has_##n = false;					\
 	}
+	ADDIE(rsnx)
 	ADDIE(htcap)
 	ADDIE(htinfo)
 	ADDIE(vhtcap)
@@ -1104,13 +1106,14 @@ ieee80211_ioctl_getscanresults(struct ieee80211com *ic, struct ieee80211req *ire
 	/* XXX locking */
 	nt =  &ic->ic_scan;
 	TAILQ_FOREACH(ni, &nt->nt_node, ni_list) {
-		bool has_htcap, has_htinfo, has_vhtcap, has_vhtop;
+		bool has_rsnx, has_htcap, has_htinfo, has_vhtcap, has_vhtop;
 
 		/* NB: skip pre-scan node state */ 
 		if (ni->ni_chan == IEEE80211_CHAN_ANYC)
 			continue;
 		get_scan_result(sr, ni,
-		    &has_htcap, &has_htinfo, &has_vhtcap, &has_vhtop);
+		    &has_rsnx, &has_htcap, &has_htinfo, &has_vhtcap,
+		    &has_vhtop);
 		if (sr->isr_len > sizeof(u))
 			continue;		/* XXX */
 		if (space < sr->isr_len)
@@ -1131,6 +1134,7 @@ ieee80211_ioctl_getscanresults(struct ieee80211com *ic, struct ieee80211req *ire
 			memcpy(cp, ni->ni_##n##_ie, 2+ni->ni_##n##_ie[1]); \
 			cp += 2+ni->ni_##n##_ie[1];			   \
 		}
+		ADDIE(rsnx)
 		ADDIE(htcap)
 		ADDIE(htinfo)
 		ADDIE(vhtcap)

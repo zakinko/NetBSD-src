@@ -111,6 +111,7 @@ struct ieee80211_node {
 	u_int32_t		*ni_challenge;	/* shared-key challenge */
 	u_int8_t		*ni_wpa_ie;	/* captured WPA/RSN ie */
 	u_int8_t		*ni_wme_ie;	/* captured WME ie */
+	u_int8_t		*ni_rsnx_ie;	/* captured RSNX ie */
 	u_int8_t		*ni_htcap_ie;	/* captured HT cap ie */
 	u_int8_t		*ni_htinfo_ie;	/* captured HT info ie */
 	u_int8_t		*ni_vhtcap_ie;	/* captured VHT cap ie */
@@ -317,6 +318,7 @@ struct ieee80211_scanparams {
 	u_int8_t	*sp_xrates;
 	u_int8_t	*sp_wpa;
 	u_int8_t	*sp_wme;
+	u_int8_t	*sp_rsnx;
 	u_int8_t	*sp_htcap;
 	u_int8_t	*sp_htinfo;
 	u_int8_t	*sp_vhtcap;

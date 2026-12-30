@@ -2199,6 +2199,10 @@ ieee80211_recv_mgmt_beacon(struct ieee80211com *ic, struct mbuf *m0,
 				scan.sp_wme = frm;
 			/* XXX Atheros OUI support */
 			break;
+		case IEEE80211_ELEMID_RSN_EXT:
+			/* no length check needed */
+			scan.sp_rsnx = frm;
+			break;
 		default:
 			IEEE80211_DISCARD_IE(ic, IEEE80211_MSG_ELEMID,
 			    wh, "unhandled", "id %u, len %u", *frm, frm[1]);

@@ -1044,6 +1044,7 @@ node_free(struct ieee80211_node *ni)
 	}
 	FREEIE(wpa)
 	FREEIE(wme)
+	FREEIE(rsnx)
 	FREEIE(htcap)
 	FREEIE(htinfo)
 	FREEIE(vhtcap)
@@ -1366,6 +1367,7 @@ ieee80211_add_scan(struct ieee80211com *ic,
 #define SAVEIE(n)	saveie(&ni->ni_##n##_ie, sp->sp_##n);
 	SAVEIE(wme)
 	SAVEIE(wpa)
+	SAVEIE(rsnx)
 	SAVEIE(htcap)
 	SAVEIE(htinfo)
 	SAVEIE(vhtcap)
@@ -1403,6 +1405,7 @@ ieee80211_init_neighbor(struct ieee80211com *ic, struct ieee80211_node *ni,
 	}
 	SAVEIE(wme)
 	SAVEIE(wpa)
+	SAVEIE(rsnx)
 	SAVEIE(htcap)
 	SAVEIE(htinfo)
 	SAVEIE(vhtcap)

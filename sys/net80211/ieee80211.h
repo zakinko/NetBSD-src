@@ -517,7 +517,8 @@ enum {
 	IEEE80211_ELEMID_CCKM		= 156,
 	IEEE80211_ELEMID_VHTCAP		= 191,	/* 11ac */
 	IEEE80211_ELEMID_VHTOP		= 192,	/* 11ac */
-	IEEE80211_ELEMID_VENDOR		= 221	/* vendor private */
+	IEEE80211_ELEMID_VENDOR		= 221,	/* vendor private */
+	IEEE80211_ELEMID_RSN_EXT	= 244	/* RSN extension */
 };
 
 struct ieee80211_tim_ie {

@@ -1051,6 +1051,8 @@ retry:
 
 		/*
 		 * if the current page is busy, wait for it to become unbusy.
+		 * it can be dirty even if nobody is writing it: genfs_getpages
+		 * holds all pages of a block while it reads some of them.
 		 */
 
 		if ((pg->flags & PG_BUSY) != 0) {
@@ -1071,16 +1073,6 @@ retry:
 				 * dropped the lock for fstrans_start.
 				 */
 				break;
-			}
-			/*
-			 * don't bother to wait on other's activities
-			 * unless we are asked to sync for integrity.
-			 */
-			if (!async && (flags & PGO_RECLAIM) == 0) {
-				wasclean = false;
-				nextoff = pg->offset + PAGE_SIZE;
-				uvm_page_array_advance(&a);
-				continue;
 			}
 			nextoff = pg->offset; /* visit this page again */
 			uvm_pagewait(pg, slock, "genput");
